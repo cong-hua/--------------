@@ -160,6 +160,16 @@ class XiaohongshuExtractor {
      */
     async extractProductSales() {
         const selectors = [
+            // 小红书特定选择器（优先级最高）
+            'span.spu-text[data-v-8686a314]',
+            'span[data-v-8686a314].spu-text',
+            'span[class*="spu-text"]',
+            
+            // 备选的小红书选择器
+            'span[data-v-8686a314]',
+            '.spu-text',
+            '[class*="spu"]',
+            
             // 常见的销量选择器
             '[class*="sales"]',
             '[class*="sold"]',
@@ -216,6 +226,16 @@ class XiaohongshuExtractor {
      */
     async extractStoreSales() {
         const selectors = [
+            // 小红书店铺销量特定选择器（优先级最高）
+            'span.sub-title[data-v-6393ea0d]',
+            'span[data-v-6393ea0d].sub-title',
+            'span[class*="sub-title"]',
+            
+            // 备选的小红书店铺选择器
+            'span[data-v-6393ea0d]',
+            '.sub-title',
+            '[class*="sub-title"]',
+            
             // 店铺相关选择器
             '[class*="shop"] [class*="sales"]',
             '[class*="store"] [class*="sales"]',

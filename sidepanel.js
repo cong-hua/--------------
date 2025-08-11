@@ -188,6 +188,134 @@ class FeishuAPI {
     }
 
     /**
+     * 获取商品列表用于批量监控
+     */
+    async getProductList(appId, appSecret, appToken, tableId) {
+        try {
+            console.log('🔍 开始获取商品列表...');
+            const token = await this.ensureValidToken(appId, appSecret);
+            const products = [];
+            let hasMore = true;
+            let pageToken = '';
+
+            while (hasMore) {
+                const url = new URL(`https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records`);
+                url.searchParams.set('page_size', '500');
+                if (pageToken) {
+                    url.searchParams.set('page_token', pageToken);
+                }
+
+                console.log(`📄 请求商品数据，URL: ${url}`);
+                const response = await fetch(url, {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+
+                const data = await response.json();
+                console.log(`📊 API响应:`, data);
+                
+                if (data.code === 0) {
+                    data.data.items.forEach(record => {
+                        const product = {
+                            recordId: record.record_id,
+                            productId: record.fields['商品ID'],
+                            productName: record.fields['商品名称'],
+                            productUrl: record.fields['商品链接'],
+                            currentProductSales: record.fields['商品销量'],
+                            currentStoreSales: record.fields['店铺销量'],
+                            lastMonitorTime: record.fields['采集时间'],
+                            // 获取最新的销量字段（时间序列字段）
+                            latestSalesData: this.extractLatestSalesData(record.fields)
+                        };
+
+                        // 只有商品ID或商品链接存在的才加入列表
+                        if (product.productId || product.productUrl) {
+                            products.push(product);
+                        }
+                    });
+
+                    hasMore = data.data.has_more;
+                    pageToken = data.data.page_token || '';
+                } else {
+                    throw new Error(`获取商品列表失败: [${data.code}] ${data.msg}`);
+                }
+            }
+
+            console.log(`✅ 获取商品列表完成，共找到 ${products.length} 个商品`);
+            console.log('📋 商品列表预览:', products.slice(0, 3).map(p => ({
+                商品ID: p.productId,
+                商品名称: p.productName?.substring(0, 20) + '...',
+                是否有链接: !!p.productUrl
+            })));
+
+            return {
+                success: true,
+                products: products,
+                total: products.length
+            };
+        } catch (error) {
+            console.error('❌ 获取商品列表失败:', error);
+            return {
+                success: false,
+                error: error.message,
+                products: [],
+                total: 0
+            };
+        }
+    }
+
+    /**
+     * 提取最新的销量数据（从时间序列字段中）
+     */
+    extractLatestSalesData(fields) {
+        const salesData = {};
+        const today = new Date();
+        const dateFormats = [];
+        
+        // 生成最近7天的日期格式
+        for (let i = 0; i <= 7; i++) {
+            const date = new Date(today.getTime() - i * 24 * 60 * 60 * 1000);
+            const month = date.getMonth() + 1;
+            const day = date.getDate();
+            dateFormats.push(`${month}月${day}日`);
+        }
+
+        // 查找最新的销量字段
+        for (const dateFormat of dateFormats) {
+            const productSalesField = `商品销量(${dateFormat})`;
+            const storeSalesField = `店铺销量(${dateFormat})`;
+            
+            if (fields[productSalesField] || fields[storeSalesField]) {
+                salesData.date = dateFormat;
+                salesData.productSales = fields[productSalesField];
+                salesData.storeSales = fields[storeSalesField];
+                break;
+            }
+        }
+
+        return salesData;
+    }
+
+    /**
+     * 验证商品URL是否有效
+     */
+    async validateProductUrl(url) {
+        if (!url || typeof url !== 'string') {
+            return { valid: false, reason: '链接为空' };
+        }
+
+        const xiaohongshuPattern = /^https?:\/\/(www\.)?xiaohongshu\.com/i;
+        if (!xiaohongshuPattern.test(url)) {
+            return { valid: false, reason: '不是小红书链接' };
+        }
+
+        return { valid: true };
+    }
+
+    /**
      * 批量上传记录
      */
     async batchUploadRecords(appId, appSecret, appToken, tableId, records) {
@@ -792,6 +920,348 @@ class FeishuAPI {
             });
         });
     }
+
+    // ===================== 时间序列数据存储功能 =====================
+
+    /**
+     * 确保时间序列字段存在（如不存在则创建）
+     */
+    async ensureTimeSeriesFields(appId, appSecret, appToken, tableId, date = null) {
+        try {
+            const dateStr = date || this.getCurrentDateString();
+            console.log(`🗓️ 确保时间序列字段存在: ${dateStr}`);
+            
+            const productSalesField = `商品销量(${dateStr})`;
+            const storeSalesField = `店铺销量(${dateStr})`;
+            
+            // 获取现有字段列表
+            const existingFields = await this.getTableFields(appId, appSecret, appToken, tableId);
+            
+            const fieldsToCreate = [];
+            
+            // 检查商品销量字段
+            if (!existingFields.some(field => field.field_name === productSalesField)) {
+                fieldsToCreate.push({
+                    field_name: productSalesField,
+                    type: 2, // 数字类型
+                    description: `${dateStr}采集的商品销量数据`
+                });
+            }
+            
+            // 检查店铺销量字段
+            if (!existingFields.some(field => field.field_name === storeSalesField)) {
+                fieldsToCreate.push({
+                    field_name: storeSalesField,
+                    type: 2, // 数字类型
+                    description: `${dateStr}采集的店铺销量数据`
+                });
+            }
+
+            // 创建缺失的字段
+            const createdFields = [];
+            for (const fieldDef of fieldsToCreate) {
+                const result = await this.createTableField(appId, appSecret, appToken, tableId, fieldDef);
+                if (result.success) {
+                    createdFields.push(fieldDef.field_name);
+                    console.log(`✅ 成功创建字段: ${fieldDef.field_name}`);
+                } else {
+                    console.error(`❌ 创建字段失败: ${fieldDef.field_name}`, result.error);
+                }
+            }
+
+            return {
+                success: true,
+                date: dateStr,
+                productSalesField,
+                storeSalesField,
+                createdFields,
+                message: createdFields.length > 0 
+                    ? `成功创建 ${createdFields.length} 个时间序列字段`
+                    : `时间序列字段已存在`
+            };
+
+        } catch (error) {
+            console.error('❌ 确保时间序列字段失败:', error);
+            return {
+                success: false,
+                error: error.message
+            };
+        }
+    }
+
+    /**
+     * 获取表格字段列表
+     */
+    async getTableFields(appId, appSecret, appToken, tableId) {
+        const token = await this.ensureValidToken(appId, appSecret);
+        
+        const url = `https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/fields`;
+        const response = await fetch(url, {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${token}`,
+                'Content-Type': 'application/json'
+            }
+        });
+
+        const data = await response.json();
+        if (data.code === 0) {
+            return data.data.items;
+        } else {
+            throw new Error(`获取字段列表失败: [${data.code}] ${data.msg}`);
+        }
+    }
+
+    /**
+     * 创建表格字段
+     */
+    async createTableField(appId, appSecret, appToken, tableId, fieldDef) {
+        try {
+            const token = await this.ensureValidToken(appId, appSecret);
+            
+            const url = `https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/fields`;
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(fieldDef)
+            });
+
+            const data = await response.json();
+            if (data.code === 0) {
+                return { success: true, field: data.data.field };
+            } else {
+                return { success: false, error: `[${data.code}] ${data.msg}` };
+            }
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    }
+
+    /**
+     * 批量更新时间序列数据
+     */
+    async batchUpdateTimeSeriesData(appId, appSecret, appToken, tableId, monitorResults, date = null) {
+        try {
+            const dateStr = date || this.getCurrentDateString();
+            console.log(`📊 开始批量更新时间序列数据: ${dateStr}`);
+            console.log(`📋 待更新商品数量: ${monitorResults.length}`);
+
+            // 确保时间序列字段存在
+            const fieldsResult = await this.ensureTimeSeriesFields(appId, appSecret, appToken, tableId, dateStr);
+            if (!fieldsResult.success) {
+                throw new Error(`创建时间序列字段失败: ${fieldsResult.error}`);
+            }
+
+            const { productSalesField, storeSalesField } = fieldsResult;
+            
+            // 获取现有记录，用于匹配和更新
+            const existingRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId);
+            
+            const updateResults = {
+                success: 0,
+                failed: 0,
+                notFound: 0,
+                errors: []
+            };
+
+            // 逐个更新记录
+            for (const result of monitorResults) {
+                if (!result.success || !result.product) {
+                    updateResults.failed++;
+                    continue;
+                }
+
+                const product = result.product;
+                const productId = product.productId;
+                
+                if (!productId) {
+                    updateResults.failed++;
+                    updateResults.errors.push('商品缺少ID');
+                    continue;
+                }
+
+                // 查找对应的记录
+                const existingRecord = existingRecords.find(record => 
+                    String(record.fields['商品ID']).trim() === String(productId).trim()
+                );
+
+                if (!existingRecord) {
+                    updateResults.notFound++;
+                    updateResults.errors.push(`未找到商品ID为 ${productId} 的记录`);
+                    continue;
+                }
+
+                // 准备更新数据
+                const updateData = {};
+                
+                // 提取销量数字
+                if (result.data.productSales) {
+                    const productSalesNum = this.extractNumberFromSalesText(result.data.productSales);
+                    if (productSalesNum !== null) {
+                        updateData[productSalesField] = productSalesNum;
+                    }
+                }
+                
+                if (result.data.storeSales) {
+                    const storeSalesNum = this.extractNumberFromSalesText(result.data.storeSales);
+                    if (storeSalesNum !== null) {
+                        updateData[storeSalesField] = storeSalesNum;
+                    }
+                }
+
+                // 更新记录
+                try {
+                    const updateResult = await this.updateRecord(
+                        appId, appSecret, appToken, tableId, 
+                        existingRecord.record_id, updateData
+                    );
+                    
+                    if (updateResult.success) {
+                        updateResults.success++;
+                        console.log(`✅ 成功更新商品 ${productId} 的时间序列数据`);
+                    } else {
+                        updateResults.failed++;
+                        updateResults.errors.push(`更新商品 ${productId} 失败: ${updateResult.error}`);
+                    }
+                } catch (error) {
+                    updateResults.failed++;
+                    updateResults.errors.push(`更新商品 ${productId} 异常: ${error.message}`);
+                }
+
+                // 添加延迟避免API限制
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+
+            console.log('📊 批量更新时间序列数据完成:', updateResults);
+            return updateResults;
+
+        } catch (error) {
+            console.error('❌ 批量更新时间序列数据失败:', error);
+            throw error;
+        }
+    }
+
+    /**
+     * 获取所有记录（包含record_id）
+     */
+    async getAllRecordsWithIds(appId, appSecret, appToken, tableId) {
+        const token = await this.ensureValidToken(appId, appSecret);
+        const records = [];
+        let hasMore = true;
+        let pageToken = '';
+
+        while (hasMore) {
+            const url = new URL(`https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records`);
+            url.searchParams.set('page_size', '500');
+            if (pageToken) {
+                url.searchParams.set('page_token', pageToken);
+            }
+
+            const response = await fetch(url, {
+                method: 'GET',
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                }
+            });
+
+            const data = await response.json();
+            
+            if (data.code === 0) {
+                records.push(...data.data.items);
+                hasMore = data.data.has_more;
+                pageToken = data.data.page_token || '';
+            } else {
+                throw new Error(`获取记录失败: [${data.code}] ${data.msg}`);
+            }
+        }
+
+        return records;
+    }
+
+    /**
+     * 更新单条记录
+     */
+    async updateRecord(appId, appSecret, appToken, tableId, recordId, updateData) {
+        try {
+            const token = await this.ensureValidToken(appId, appSecret);
+            
+            const url = `https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records/${recordId}`;
+            const response = await fetch(url, {
+                method: 'PUT',
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    fields: updateData
+                })
+            });
+
+            const data = await response.json();
+            if (data.code === 0) {
+                return { success: true, record: data.data.record };
+            } else {
+                return { success: false, error: `[${data.code}] ${data.msg}` };
+            }
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    }
+
+    /**
+     * 从销量文本中提取数字
+     */
+    extractNumberFromSalesText(salesText) {
+        if (!salesText || typeof salesText !== 'string') {
+            return null;
+        }
+
+        const cleanText = salesText.trim();
+        
+        // 匹配各种销量格式
+        const patterns = [
+            /(\d+(?:\.\d+)?)\s*万/,           // "1.2万", "5万"
+            /(\d+(?:\.\d+)?)\s*千/,           // "2.5千", "3千"  
+            /(\d+(?:\.\d+)?)\s*百/,           // "5.5百", "2百"
+            /(\d+(?:\.\d+)?)/                 // 纯数字 "250", "50.5"
+        ];
+        
+        for (const pattern of patterns) {
+            const match = cleanText.match(pattern);
+            if (match && match[1]) {
+                let number = parseFloat(match[1]);
+                
+                // 单位转换
+                if (pattern.source.includes('万')) {
+                    number = number * 10000;
+                } else if (pattern.source.includes('千')) {
+                    number = number * 1000;
+                } else if (pattern.source.includes('百')) {
+                    number = number * 100;
+                }
+                
+                if (!isNaN(number) && number >= 0) {
+                    return Math.round(number);
+                }
+            }
+        }
+        
+        return null;
+    }
+
+    /**
+     * 获取当前日期字符串（MM月DD日格式）
+     */
+    getCurrentDateString() {
+        const now = new Date();
+        const month = now.getMonth() + 1;
+        const day = now.getDate();
+        return `${month}月${day}日`;
+    }
 }
 
 /**
@@ -1037,6 +1507,15 @@ class XiaohongshuSidePanel {
         this.feishuConfig = null;
         this.lastFailedRecords = []; // 存储失败的记录以供重试
         
+        // 批量监控相关属性
+        this.isBatchMode = false;
+        this.productList = [];
+        this.selectedProducts = [];
+        this.isBatchMonitoring = false;
+        this.currentBatchIndex = 0;
+        this.batchResults = [];
+        this.batchPaused = false;
+        
         this.init();
     }
 
@@ -1094,6 +1573,18 @@ class XiaohongshuSidePanel {
         // 文件上传相关
         document.getElementById('excelFileInput').addEventListener('change', (e) => this.handleFileSelect(e));
         document.getElementById('uploadDataBtn').addEventListener('click', () => this.uploadDataToFeishu());
+        
+        // 批量监控相关
+        document.querySelectorAll('input[name="monitorMode"]').forEach(radio => {
+            radio.addEventListener('change', (e) => this.switchMonitorMode(e.target.value));
+        });
+        document.getElementById('loadProductsBtn').addEventListener('click', () => this.loadProductList());
+        document.getElementById('selectAllBtn').addEventListener('click', () => this.selectAllProducts());
+        document.getElementById('deselectAllBtn').addEventListener('click', () => this.deselectAllProducts());
+        document.getElementById('startBatchMonitorBtn').addEventListener('click', () => this.startBatchMonitor());
+        document.getElementById('pauseMonitorBtn').addEventListener('click', () => this.pauseBatchMonitor());
+        document.getElementById('exportResultsBtn').addEventListener('click', () => this.exportBatchResults());
+        document.getElementById('retryFailedBtn').addEventListener('click', () => this.retryFailedProducts());
         
         // 输入框事件
         const urlInput = document.getElementById('productUrl');
@@ -2311,6 +2802,612 @@ class XiaohongshuSidePanel {
         if (!chrome.sidePanel) {
             this.showToast('当前浏览器不支持侧边栏功能', 'warning');
         }
+    }
+
+    // ===================== 批量监控功能 =====================
+
+    /**
+     * 切换监控模式
+     */
+    switchMonitorMode(mode) {
+        this.isBatchMode = (mode === 'batch');
+        const batchContent = document.getElementById('batchContent');
+        const inputSection = document.querySelector('.input-section');
+        
+        if (this.isBatchMode) {
+            batchContent.style.display = 'block';
+            inputSection.style.opacity = '0.5';
+            console.log('切换到批量监控模式');
+        } else {
+            batchContent.style.display = 'none';
+            inputSection.style.opacity = '1';
+            console.log('切换到手动输入模式');
+        }
+    }
+
+    /**
+     * 加载商品列表
+     */
+    async loadProductList() {
+        if (!this.feishuConfig || !this.feishuConfig.appToken) {
+            this.showToast('请先配置飞书信息', 'warning');
+            return;
+        }
+
+        const loadBtn = document.getElementById('loadProductsBtn');
+        const loadStatus = document.getElementById('loadStatus');
+        
+        // 显示加载状态
+        loadBtn.disabled = true;
+        loadStatus.innerHTML = '<div class="loading-indicator">🔄 正在加载商品列表...</div>';
+
+        try {
+            console.log('🔍 开始从飞书表格加载商品列表...');
+            
+            const { appId, appSecret, appToken, tableId } = this.feishuConfig;
+            const result = await this.feishuAPI.getProductList(appId, appSecret, appToken, tableId);
+
+            if (result.success && result.products.length > 0) {
+                this.productList = result.products;
+                this.selectedProducts = [];
+                
+                console.log(`✅ 成功加载 ${result.total} 个商品`);
+                
+                // 显示商品列表
+                this.displayProductList();
+                
+                loadStatus.innerHTML = `<div class="success-indicator">✅ 成功加载 ${result.total} 个商品</div>`;
+                this.showToast(`成功加载 ${result.total} 个商品`, 'success');
+                
+            } else if (result.success && result.products.length === 0) {
+                loadStatus.innerHTML = '<div class="warning-indicator">⚠️ 表格中暂无商品数据</div>';
+                this.showToast('表格中暂无商品数据', 'warning');
+            } else {
+                throw new Error(result.error || '加载失败');
+            }
+
+        } catch (error) {
+            console.error('❌ 加载商品列表失败:', error);
+            loadStatus.innerHTML = `<div class="error-indicator">❌ 加载失败: ${error.message}</div>`;
+            this.showToast(`加载商品列表失败: ${error.message}`, 'error');
+        } finally {
+            loadBtn.disabled = false;
+        }
+    }
+
+    /**
+     * 显示商品列表
+     */
+    displayProductList() {
+        const productListSection = document.getElementById('productListSection');
+        const productList = document.getElementById('productList');
+        const listStats = document.getElementById('listStats');
+
+        // 显示列表区域
+        productListSection.style.display = 'block';
+
+        // 更新统计信息
+        listStats.innerHTML = `共 ${this.productList.length} 个商品`;
+
+        // 生成商品列表HTML
+        productList.innerHTML = this.productList.map((product, index) => {
+            const hasUrl = product.productUrl && product.productUrl.trim() !== '';
+            const lastSalesData = product.latestSalesData || {};
+            const displayName = product.productName || product.productId || '未知商品';
+            
+            return `
+                <div class="product-item" data-index="${index}">
+                    <div class="product-checkbox">
+                        <input type="checkbox" id="product_${index}" ${hasUrl ? '' : 'disabled'}>
+                        <label for="product_${index}" class="checkbox-label"></label>
+                    </div>
+                    <div class="product-info">
+                        <div class="product-name" title="${displayName}">
+                            ${displayName.length > 30 ? displayName.substring(0, 27) + '...' : displayName}
+                        </div>
+                        <div class="product-meta">
+                            <span class="product-id">ID: ${product.productId || '无'}</span>
+                            ${lastSalesData.date ? `<span class="last-monitor">上次: ${lastSalesData.date}</span>` : ''}
+                        </div>
+                        <div class="product-sales">
+                            ${lastSalesData.productSales ? `商品: ${lastSalesData.productSales}` : ''}
+                            ${lastSalesData.storeSales ? `店铺: ${lastSalesData.storeSales}` : ''}
+                        </div>
+                    </div>
+                    <div class="product-status">
+                        ${hasUrl ? '<span class="status-ok">✓</span>' : '<span class="status-error" title="缺少商品链接">⚠</span>'}
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        // 绑定复选框事件
+        productList.querySelectorAll('input[type="checkbox"]').forEach((checkbox, index) => {
+            checkbox.addEventListener('change', () => this.updateSelectedProducts());
+        });
+
+        // 初始状态：禁用开始按钮
+        document.getElementById('startBatchMonitorBtn').disabled = true;
+    }
+
+    /**
+     * 更新选中商品
+     */
+    updateSelectedProducts() {
+        const checkboxes = document.querySelectorAll('#productList input[type="checkbox"]:checked');
+        this.selectedProducts = Array.from(checkboxes).map(cb => {
+            const index = parseInt(cb.id.replace('product_', ''));
+            return this.productList[index];
+        });
+
+        // 更新统计和按钮状态
+        const listStats = document.getElementById('listStats');
+        const startBtn = document.getElementById('startBatchMonitorBtn');
+        
+        if (this.selectedProducts.length > 0) {
+            listStats.innerHTML = `共 ${this.productList.length} 个商品，已选中 ${this.selectedProducts.length} 个`;
+            startBtn.disabled = false;
+        } else {
+            listStats.innerHTML = `共 ${this.productList.length} 个商品`;
+            startBtn.disabled = true;
+        }
+
+        console.log(`已选中 ${this.selectedProducts.length} 个商品用于监控`);
+    }
+
+    /**
+     * 全选商品
+     */
+    selectAllProducts() {
+        const checkboxes = document.querySelectorAll('#productList input[type="checkbox"]:not(:disabled)');
+        checkboxes.forEach(cb => cb.checked = true);
+        this.updateSelectedProducts();
+    }
+
+    /**
+     * 全不选
+     */
+    deselectAllProducts() {
+        const checkboxes = document.querySelectorAll('#productList input[type="checkbox"]');
+        checkboxes.forEach(cb => cb.checked = false);
+        this.updateSelectedProducts();
+    }
+
+    /**
+     * 开始批量监控
+     */
+    async startBatchMonitor() {
+        if (this.selectedProducts.length === 0) {
+            this.showToast('请先选择要监控的商品', 'warning');
+            return;
+        }
+
+        if (this.isBatchMonitoring) {
+            this.showToast('批量监控正在进行中...', 'warning');
+            return;
+        }
+
+        console.log(`🚀 开始批量监控 ${this.selectedProducts.length} 个商品`);
+
+        // 初始化监控状态
+        this.isBatchMonitoring = true;
+        this.currentBatchIndex = 0;
+        this.batchResults = [];
+        this.batchPaused = false;
+
+        // 显示进度区域
+        this.showBatchProgress();
+        this.updateBatchProgress();
+
+        // 开始监控
+        try {
+            await this.processBatchMonitor();
+        } catch (error) {
+            console.error('❌ 批量监控异常:', error);
+            this.showToast(`批量监控失败: ${error.message}`, 'error');
+        } finally {
+            this.isBatchMonitoring = false;
+        }
+    }
+
+    /**
+     * 处理批量监控逻辑
+     */
+    async processBatchMonitor() {
+        for (let i = 0; i < this.selectedProducts.length; i++) {
+            if (this.batchPaused) {
+                console.log('⏸️ 批量监控已暂停');
+                break;
+            }
+
+            this.currentBatchIndex = i;
+            const product = this.selectedProducts[i];
+            
+            console.log(`📊 正在监控第 ${i + 1}/${this.selectedProducts.length} 个商品: ${product.productName || product.productId}`);
+            
+            // 更新当前处理的商品显示
+            this.updateCurrentProduct(product);
+            this.updateBatchProgress();
+
+            try {
+                // 提取数据 - 复用现有的提取逻辑
+                const result = await this.monitorSingleProduct(product);
+                
+                this.batchResults.push({
+                    product: product,
+                    success: true,
+                    data: result,
+                    timestamp: new Date().toISOString()
+                });
+
+                console.log(`✅ 商品监控成功: ${product.productName || product.productId}`);
+
+            } catch (error) {
+                console.error(`❌ 商品监控失败: ${product.productName || product.productId}`, error);
+                
+                this.batchResults.push({
+                    product: product,
+                    success: false,
+                    error: error.message,
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            // 监控间隔：避免过于频繁访问
+            if (i < this.selectedProducts.length - 1) {
+                console.log('⏱️ 等待 3 秒后继续...');
+                await new Promise(resolve => setTimeout(resolve, 3000));
+            }
+        }
+
+        // 监控完成
+        this.completeBatchMonitor();
+    }
+
+    /**
+     * 监控单个商品 - 复用现有逻辑
+     */
+    async monitorSingleProduct(product) {
+        if (!product.productUrl) {
+            throw new Error('商品缺少链接');
+        }
+
+        // 验证URL
+        const urlValidation = await this.feishuAPI.validateProductUrl(product.productUrl);
+        if (!urlValidation.valid) {
+            throw new Error(`商品链接无效: ${urlValidation.reason}`);
+        }
+
+        // 创建新标签页并提取数据
+        const tab = await chrome.tabs.create({ 
+            url: product.productUrl, 
+            active: false 
+        });
+
+        try {
+            // 等待页面加载
+            await this.waitForTabLoad(tab.id);
+            
+            // 提取数据
+            const result = await new Promise((resolve, reject) => {
+                chrome.tabs.sendMessage(tab.id, {
+                    action: 'extractData'
+                }, (response) => {
+                    if (chrome.runtime.lastError) {
+                        reject(new Error(chrome.runtime.lastError.message));
+                        return;
+                    }
+                    
+                    if (response && response.success) {
+                        resolve(response.data);
+                    } else {
+                        reject(new Error(response?.error || '数据提取失败'));
+                    }
+                });
+            });
+
+            // 关闭标签页
+            chrome.tabs.remove(tab.id);
+
+            return result;
+
+        } catch (error) {
+            // 确保关闭标签页
+            try {
+                chrome.tabs.remove(tab.id);
+            } catch (e) {
+                // 忽略关闭标签页的错误
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * 显示批量进度区域
+     */
+    showBatchProgress() {
+        // 隐藏商品列表区域
+        document.getElementById('productListSection').style.display = 'none';
+        
+        // 显示进度区域
+        const progressSection = document.getElementById('batchProgressSection');
+        progressSection.style.display = 'block';
+    }
+
+    /**
+     * 更新批量进度
+     */
+    updateBatchProgress() {
+        const progressFill = document.getElementById('batchProgressFill');
+        const progressStats = document.getElementById('progressStats');
+        
+        const progress = this.selectedProducts.length > 0 
+            ? (this.currentBatchIndex / this.selectedProducts.length) * 100 
+            : 0;
+            
+        progressFill.style.width = `${progress}%`;
+        
+        const completed = this.currentBatchIndex;
+        const total = this.selectedProducts.length;
+        const successCount = this.batchResults.filter(r => r.success).length;
+        const failCount = this.batchResults.filter(r => !r.success).length;
+        
+        progressStats.innerHTML = `
+            进度: ${completed}/${total} | 
+            成功: ${successCount} | 
+            失败: ${failCount}
+        `;
+    }
+
+    /**
+     * 更新当前处理商品显示
+     */
+    updateCurrentProduct(product) {
+        const currentProduct = document.getElementById('currentProduct');
+        const displayName = product.productName || product.productId || '未知商品';
+        currentProduct.innerHTML = `正在处理: ${displayName}`;
+    }
+
+    /**
+     * 暂停批量监控
+     */
+    pauseBatchMonitor() {
+        this.batchPaused = true;
+        this.showToast('批量监控已暂停', 'info');
+        
+        // 更新按钮状态
+        const pauseBtn = document.getElementById('pauseMonitorBtn');
+        pauseBtn.textContent = '继续';
+        pauseBtn.onclick = () => this.resumeBatchMonitor();
+    }
+
+    /**
+     * 继续批量监控
+     */
+    resumeBatchMonitor() {
+        this.batchPaused = false;
+        this.showToast('批量监控已继续', 'info');
+        
+        // 更新按钮状态
+        const pauseBtn = document.getElementById('pauseMonitorBtn');
+        pauseBtn.textContent = '暂停';
+        pauseBtn.onclick = () => this.pauseBatchMonitor();
+        
+        // 继续处理
+        this.processBatchMonitor();
+    }
+
+    /**
+     * 完成批量监控
+     */
+    async completeBatchMonitor() {
+        console.log('🏁 批量监控完成');
+        
+        // 隐藏进度区域
+        document.getElementById('batchProgressSection').style.display = 'none';
+        
+        // 获取成功的监控结果用于存储到飞书表格
+        const successResults = this.batchResults.filter(r => r.success);
+        const successCount = successResults.length;
+        const failCount = this.batchResults.filter(r => !r.success).length;
+        
+        // 如果有成功的结果且配置了飞书，则保存到表格
+        if (successCount > 0 && this.feishuConfig && this.feishuConfig.appToken) {
+            try {
+                console.log(`💾 开始将 ${successCount} 个成功结果保存到飞书表格...`);
+                
+                // 更新进度显示
+                const progressSection = document.getElementById('batchProgressSection');
+                const currentProduct = document.getElementById('currentProduct');
+                progressSection.style.display = 'block';
+                currentProduct.innerHTML = `正在保存数据到飞书表格...`;
+                
+                const { appId, appSecret, appToken, tableId } = this.feishuConfig;
+                const updateResult = await this.feishuAPI.batchUpdateTimeSeriesData(
+                    appId, appSecret, appToken, tableId, successResults
+                );
+                
+                console.log('📊 时间序列数据更新结果:', updateResult);
+                
+                // 再次隐藏进度区域
+                progressSection.style.display = 'none';
+                
+                // 显示保存结果
+                if (updateResult.success > 0) {
+                    this.showToast(`监控完成！成功: ${successCount}，已保存 ${updateResult.success} 条到表格`, 'success');
+                } else {
+                    this.showToast(`监控完成！成功: ${successCount}，但数据保存失败`, 'warning');
+                }
+                
+                // 保存更新结果到实例中用于结果展示
+                this.timeSeriesUpdateResult = updateResult;
+                
+            } catch (error) {
+                console.error('❌ 保存时间序列数据失败:', error);
+                this.showToast(`监控完成！成功: ${successCount}，但保存失败: ${error.message}`, 'warning');
+                this.timeSeriesUpdateResult = { success: 0, failed: successCount, errors: [error.message] };
+            }
+        } else {
+            this.showToast(`监控完成！成功: ${successCount}, 失败: ${failCount}`, 'success');
+        }
+        
+        // 显示结果区域
+        this.showBatchResults();
+    }
+
+    /**
+     * 显示批量监控结果
+     */
+    showBatchResults() {
+        const resultsSection = document.getElementById('batchResultsSection');
+        const resultsSummary = document.getElementById('resultsSummary');
+        const resultsList = document.getElementById('resultsList');
+        
+        // 显示结果区域
+        resultsSection.style.display = 'block';
+        
+        // 统计结果
+        const successCount = this.batchResults.filter(r => r.success).length;
+        const failCount = this.batchResults.filter(r => !r.success).length;
+        
+        // 包含时间序列数据保存统计
+        let saveStatsHtml = '';
+        if (this.timeSeriesUpdateResult) {
+            const saveResult = this.timeSeriesUpdateResult;
+            saveStatsHtml = `
+                <div class="save-stats">
+                    <span class="save-label">表格保存:</span>
+                    <span class="stat-item ${saveResult.success > 0 ? 'success' : 'error'}">
+                        成功: ${saveResult.success || 0}
+                    </span>
+                    ${saveResult.failed > 0 ? `<span class="stat-item error">失败: ${saveResult.failed}</span>` : ''}
+                    ${saveResult.notFound > 0 ? `<span class="stat-item warning">未找到: ${saveResult.notFound}</span>` : ''}
+                </div>
+            `;
+        }
+        
+        resultsSummary.innerHTML = `
+            <div class="summary-stats">
+                <span class="stat-item success">监控成功: ${successCount}</span>
+                <span class="stat-item error">监控失败: ${failCount}</span>
+                <span class="stat-item total">总计: ${this.batchResults.length}</span>
+            </div>
+            ${saveStatsHtml}
+        `;
+        
+        // 显示详细结果
+        resultsList.innerHTML = this.batchResults.map((result, index) => {
+            const product = result.product;
+            const displayName = product.productName || product.productId || '未知商品';
+            
+            if (result.success) {
+                return `
+                    <div class="result-item success">
+                        <div class="result-icon">✅</div>
+                        <div class="result-content">
+                            <div class="result-title">${displayName}</div>
+                            <div class="result-data">
+                                商品销量: ${result.data.productSales || '未找到'} | 
+                                店铺销量: ${result.data.storeSales || '未找到'}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            } else {
+                return `
+                    <div class="result-item error">
+                        <div class="result-icon">❌</div>
+                        <div class="result-content">
+                            <div class="result-title">${displayName}</div>
+                            <div class="result-error">${result.error}</div>
+                        </div>
+                    </div>
+                `;
+            }
+        }).join('');
+        
+        // 显示保存错误（如果有）
+        if (this.timeSeriesUpdateResult && this.timeSeriesUpdateResult.errors.length > 0) {
+            resultsList.innerHTML += `
+                <div class="save-errors">
+                    <h4>数据保存问题：</h4>
+                    ${this.timeSeriesUpdateResult.errors.slice(0, 5).map(error => `
+                        <div class="error-item">⚠️ ${error}</div>
+                    `).join('')}
+                    ${this.timeSeriesUpdateResult.errors.length > 5 ? `
+                        <div class="error-item">... 还有 ${this.timeSeriesUpdateResult.errors.length - 5} 条错误</div>
+                    ` : ''}
+                </div>
+            `;
+        }
+        
+        // 显示重试按钮（如果有失败的商品）
+        const retryBtn = document.getElementById('retryFailedBtn');
+        if (failCount > 0) {
+            retryBtn.style.display = 'inline-block';
+        } else {
+            retryBtn.style.display = 'none';
+        }
+    }
+
+    /**
+     * 导出批量监控结果
+     */
+    exportBatchResults() {
+        if (this.batchResults.length === 0) {
+            this.showToast('暂无结果可导出', 'warning');
+            return;
+        }
+
+        const exportData = {
+            timestamp: new Date().toISOString(),
+            total: this.batchResults.length,
+            success: this.batchResults.filter(r => r.success).length,
+            failed: this.batchResults.filter(r => !r.success).length,
+            results: this.batchResults.map(result => ({
+                productId: result.product.productId,
+                productName: result.product.productName,
+                productUrl: result.product.productUrl,
+                success: result.success,
+                data: result.data || null,
+                error: result.error || null,
+                timestamp: result.timestamp
+            }))
+        };
+
+        const dataStr = JSON.stringify(exportData, null, 2);
+        const blob = new Blob([dataStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `batch-monitor-results-${new Date().getTime()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        
+        this.showToast('监控结果已导出', 'success');
+    }
+
+    /**
+     * 重试失败的商品
+     */
+    async retryFailedProducts() {
+        const failedResults = this.batchResults.filter(r => !r.success);
+        
+        if (failedResults.length === 0) {
+            this.showToast('没有失败的商品需要重试', 'warning');
+            return;
+        }
+
+        // 重新设置选中的商品为失败的商品
+        this.selectedProducts = failedResults.map(r => r.product);
+        
+        this.showToast(`准备重试 ${failedResults.length} 个失败的商品`, 'info');
+        
+        // 重新开始监控
+        await this.startBatchMonitor();
     }
 }
 

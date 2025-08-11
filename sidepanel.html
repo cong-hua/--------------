@@ -153,6 +153,96 @@
             </div>
         </div>
 
+        <!-- Batch Monitor Section -->
+        <div class="card batch-monitor-section">
+            <h2 class="section-title">
+                <span class="icon">🎯</span>
+                批量监控
+            </h2>
+            
+            <div class="batch-monitor-form">
+                <!-- 模式切换 -->
+                <div class="mode-switch">
+                    <label class="switch-option">
+                        <input type="radio" name="monitorMode" value="manual" checked>
+                        <span>手动输入</span>
+                    </label>
+                    <label class="switch-option">
+                        <input type="radio" name="monitorMode" value="batch">
+                        <span>批量监控</span>
+                    </label>
+                </div>
+
+                <!-- 批量监控内容 -->
+                <div class="batch-content" id="batchContent" style="display: none;">
+                    <!-- 商品列表加载 -->
+                    <div class="product-load-section">
+                        <button id="loadProductsBtn" class="btn btn-secondary">
+                            <span class="btn-icon">📋</span>
+                            从表格加载商品列表
+                        </button>
+                        <div class="load-status" id="loadStatus"></div>
+                    </div>
+
+                    <!-- 商品列表展示 -->
+                    <div class="product-list-section" id="productListSection" style="display: none;">
+                        <div class="list-header">
+                            <div class="list-stats" id="listStats"></div>
+                            <div class="list-actions">
+                                <button id="selectAllBtn" class="btn btn-text">全选</button>
+                                <button id="deselectAllBtn" class="btn btn-text">全不选</button>
+                            </div>
+                        </div>
+                        
+                        <div class="product-list" id="productList">
+                            <!-- 商品列表将在这里动态生成 -->
+                        </div>
+
+                        <div class="batch-actions">
+                            <button id="startBatchMonitorBtn" class="btn btn-primary" disabled>
+                                <span class="btn-icon">🚀</span>
+                                开始批量监控
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 批量监控进度 -->
+                    <div class="batch-progress-section" id="batchProgressSection" style="display: none;">
+                        <div class="progress-header">
+                            <h3>监控进度</h3>
+                            <button id="pauseMonitorBtn" class="btn btn-secondary">暂停</button>
+                        </div>
+                        <div class="progress-details">
+                            <div class="progress-stats" id="progressStats"></div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="batchProgressFill"></div>
+                            </div>
+                            <div class="current-product" id="currentProduct"></div>
+                        </div>
+                    </div>
+
+                    <!-- 批量监控结果 -->
+                    <div class="batch-results-section" id="batchResultsSection" style="display: none;">
+                        <div class="results-header">
+                            <h3>监控结果</h3>
+                            <div class="results-summary" id="resultsSummary"></div>
+                        </div>
+                        <div class="results-list" id="resultsList"></div>
+                        <div class="results-actions">
+                            <button id="exportResultsBtn" class="btn btn-secondary">
+                                <span class="btn-icon">📊</span>
+                                导出结果
+                            </button>
+                            <button id="retryFailedBtn" class="btn btn-secondary" style="display: none;">
+                                <span class="btn-icon">🔄</span>
+                                重试失败项
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Data Upload Section -->
         <div class="card upload-section">
             <h2 class="section-title">
