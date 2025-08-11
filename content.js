@@ -160,56 +160,47 @@ class XiaohongshuExtractor {
      */
     async extractProductSales() {
         const selectors = [
-            // 小红书特定选择器（优先级最高）
+            // 小红书商品销量特定选择器（最高优先级，必须精确匹配）
             'span.spu-text[data-v-8686a314]',
             'span[data-v-8686a314].spu-text',
-            'span[class*="spu-text"]',
             
-            // 备选的小红书选择器
-            'span[data-v-8686a314]',
+            // 备选精确选择器
+            'span.spu-text',
             '.spu-text',
-            '[class*="spu"]',
+            
+            // 避免与店铺销量混淆的更具体选择器
+            '[class*="spu"]:not([class*="sub-title"])',
             
             // 常见的销量选择器
-            '[class*="sales"]',
-            '[class*="sold"]',
-            '[class*="sell"]',
-            '[class*="volume"]',
-            '[class*="count"]',
-            '[data-testid*="sales"]',
-            '[data-testid*="sold"]',
+            '[class*="sales"]:not([class*="sub-title"])',
+            '[class*="sold"]:not([class*="sub-title"])',
+            '[class*="sell"]:not([class*="sub-title"])',
             
-            // 通用文本选择器
-            'span:contains("已售")',
-            'span:contains("销量")',
-            'span:contains("售出")',
-            'div:contains("已售")',
-            'div:contains("销量")',
-            'p:contains("已售")',
+            // 通用文本选择器（限制在商品信息区域）
+            '.product-info span:contains("已售")',
+            '.goods-info span:contains("已售")',
+            'span:contains("已售"):not(.sub-title)',
             
-            // 特定类名 (可能需要根据实际页面调整)
+            // 特定类名
             '.goods-sales',
             '.product-sales', 
             '.sales-count',
             '.sold-count',
-            '.sale-num',
-            
-            // 通过父元素找到销量信息
-            '[class*="info"] span',
-            '[class*="detail"] span',
-            '[class*="meta"] span'
+            '.sale-num'
         ];
 
         for (const selector of selectors) {
             try {
                 const elements = document.querySelectorAll(selector);
+                console.log(`商品销量选择器 "${selector}" 匹配到 ${elements.length} 个元素`);
                 
                 for (const element of elements) {
                     const text = element.textContent.trim();
+                    console.log(`  - 元素文本: "${text}"`);
                     const salesNumber = this.extractSalesNumber(text);
                     
                     if (salesNumber) {
-                        console.log(`通过选择器 "${selector}" 找到商品销量:`, salesNumber);
+                        console.log(`✅ 通过选择器 "${selector}" 找到商品销量: "${text}" -> ${salesNumber}`);
                         return salesNumber;
                     }
                 }
@@ -226,15 +217,21 @@ class XiaohongshuExtractor {
      */
     async extractStoreSales() {
         const selectors = [
-            // 小红书店铺销量特定选择器（优先级最高）
+            // 小红书店铺销量特定选择器（最高优先级，精确匹配）
             'span.sub-title[data-v-6393ea0d]',
             'span[data-v-6393ea0d].sub-title',
+            
+            // 备选精确选择器
+            'span.sub-title',
+            '.sub-title',
+            
+            // 更具体的店铺销量选择器
+            '[class*="sub-title"]',
             'span[class*="sub-title"]',
             
-            // 备选的小红书店铺选择器
-            'span[data-v-6393ea0d]',
-            '.sub-title',
-            '[class*="sub-title"]',
+            // 避免与商品销量混淆
+            '[class*="sales"]:not([class*="spu"])',
+            '[class*="sold"]:not([class*="spu"])',
             
             // 店铺相关选择器
             '[class*="shop"] [class*="sales"]',
@@ -247,9 +244,9 @@ class XiaohongshuExtractor {
             'span:contains("月售")',
             
             // 店铺信息区域
-            '.shop-info span',
-            '.store-info span',
-            '.seller-info span',
+            '.shop-info span:contains("已售")',
+            '.store-info span:contains("已售")',
+            '.seller-info span:contains("已售")',
             
             // 通用店铺销量
             '[class*="shop-sales"]',
@@ -260,13 +257,15 @@ class XiaohongshuExtractor {
         for (const selector of selectors) {
             try {
                 const elements = document.querySelectorAll(selector);
+                console.log(`店铺销量选择器 "${selector}" 匹配到 ${elements.length} 个元素`);
                 
                 for (const element of elements) {
                     const text = element.textContent.trim();
+                    console.log(`  - 元素文本: "${text}"`);
                     const salesNumber = this.extractSalesNumber(text);
                     
                     if (salesNumber) {
-                        console.log(`通过选择器 "${selector}" 找到店铺销量:`, salesNumber);
+                        console.log(`✅ 通过选择器 "${selector}" 找到店铺销量: "${text}" -> ${salesNumber}`);
                         return salesNumber;
                     }
                 }
@@ -453,37 +452,42 @@ class XiaohongshuExtractor {
     }
 
     /**
-     * 格式化销量数字
+     * 格式化销量数字 - 转换为整数
      */
     formatSalesNumber(numberStr) {
         if (!numberStr) return null;
         
         // 清理字符串
         numberStr = numberStr.toString().trim();
+        console.log(`🔄 格式化销量数字: "${numberStr}"`);
         
-        // 如果包含中文数字单位，转换为标准格式
+        // 转换中文数字单位为整数
         if (numberStr.includes('万')) {
             const baseNumber = parseFloat(numberStr.replace('万', ''));
-            return `${baseNumber}万`;
+            const result = Math.round(baseNumber * 10000);
+            console.log(`  万单位转换: ${baseNumber}万 -> ${result}`);
+            return result; // 1.2万 -> 12000
         } else if (numberStr.includes('千')) {
             const baseNumber = parseFloat(numberStr.replace('千', ''));
-            return `${baseNumber}千`;
+            const result = Math.round(baseNumber * 1000);
+            console.log(`  千单位转换: ${baseNumber}千 -> ${result}`);
+            return result; // 1.1千 -> 1100
         } else if (numberStr.includes('百')) {
             const baseNumber = parseFloat(numberStr.replace('百', ''));
-            return `${baseNumber}百`;
+            const result = Math.round(baseNumber * 100);
+            console.log(`  百单位转换: ${baseNumber}百 -> ${result}`);
+            return result; // 1.5百 -> 150
         } else if (numberStr.includes('十')) {
             const baseNumber = parseFloat(numberStr.replace('十', ''));
-            return `${baseNumber}十`;
+            const result = Math.round(baseNumber * 10);
+            console.log(`  十单位转换: ${baseNumber}十 -> ${result}`);
+            return result; // 1.2十 -> 12
         } else {
-            // 纯数字，添加单位
+            // 纯数字，直接返回整数
             const number = parseInt(numberStr);
-            if (number >= 10000) {
-                return `${(number / 10000).toFixed(1)}万`;
-            } else if (number >= 1000) {
-                return `${(number / 1000).toFixed(1)}千`;
-            } else {
-                return number.toString();
-            }
+            const result = isNaN(number) ? null : number;
+            console.log(`  纯数字转换: "${numberStr}" -> ${result}`);
+            return result;
         }
     }
 

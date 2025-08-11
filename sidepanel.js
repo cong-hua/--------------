@@ -3041,6 +3041,11 @@ class XiaohongshuSidePanel {
                 });
 
                 console.log(`✅ 商品监控成功: ${product.productName || product.productId}`);
+                console.log('📊 采集到的销量数据:', {
+                    商品销量: result.productSales || '未获取到',
+                    店铺销量: result.storeSales || '未获取到',
+                    采集时间: new Date().toLocaleString()
+                });
 
             } catch (error) {
                 console.error(`❌ 商品监控失败: ${product.productName || product.productId}`, error);
