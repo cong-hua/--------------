@@ -3684,44 +3684,123 @@ class XiaohongshuSidePanel {
         }
 
         let tabId = null;
+        let acquireStartTime = Date.now();
+        
         try {
-            // 从标签页池获取可用标签页
-            tabId = await this.tabPoolManager.acquireTab();
-            
-            // 导航到商品页面
-            await chrome.tabs.update(tabId, { url: product.productUrl });
-            
-            // 等待页面加载
-            await this.waitForTabLoad(tabId);
-            
-            // 提取数据
-            const result = await new Promise((resolve, reject) => {
-                chrome.tabs.sendMessage(tabId, {
-                    action: 'extractData'
-                }, (response) => {
-                    if (chrome.runtime.lastError) {
-                        reject(new Error(chrome.runtime.lastError.message));
-                        return;
-                    }
-                    
-                    if (response && response.success) {
-                        resolve(response.data);
-                    } else {
-                        reject(new Error(response?.error || '数据提取失败'));
-                    }
-                });
-            });
+            // 🔧 新增：获取标签页超时处理
+            const acquireTimeout = 30000; // 30秒超时
+            tabId = await Promise.race([
+                this.tabPoolManager.acquireTab(),
+                new Promise((_, reject) => 
+                    setTimeout(() => reject(new Error('获取标签页超时')), acquireTimeout)
+                )
+            ]);
 
+            const acquireDuration = Date.now() - acquireStartTime;
+            console.log(`📝 获取标签页 ${tabId} 耗时: ${acquireDuration}ms`);
+            
+            // 🔧 新增：导航超时处理
+            await Promise.race([
+                chrome.tabs.update(tabId, { url: product.productUrl }),
+                new Promise((_, reject) => 
+                    setTimeout(() => reject(new Error('页面导航超时')), 15000)
+                )
+            ]);
+            
+            // 🔧 新增：页面加载超时处理
+            await Promise.race([
+                this.waitForTabLoad(tabId),
+                new Promise((_, reject) => 
+                    setTimeout(() => reject(new Error('页面加载超时')), 20000)
+                )
+            ]);
+            
+            // 🔧 新增：数据提取超时处理
+            const result = await Promise.race([
+                new Promise((resolve, reject) => {
+                    chrome.tabs.sendMessage(tabId, {
+                        action: 'extractData'
+                    }, (response) => {
+                        if (chrome.runtime.lastError) {
+                            reject(new Error(chrome.runtime.lastError.message));
+                            return;
+                        }
+                        
+                        if (response && response.success) {
+                            resolve(response.data);
+                        } else {
+                            reject(new Error(response?.error || '数据提取失败'));
+                        }
+                    });
+                }),
+                new Promise((_, reject) => 
+                    setTimeout(() => reject(new Error('数据提取超时')), 25000)
+                )
+            ]);
+
+            // 🔧 新增：验证提取结果
+            if (!result || (!result.productSales && !result.storeSales)) {
+                console.warn(`⚠️ 商品 ${product.productName} 数据提取结果为空`);
+                // 不抛出错误，允许空结果继续处理
+            }
+
+            console.log(`✅ 商品数据提取成功: ${product.productName || product.productId}`);
             return result;
 
         } catch (error) {
-            console.error(`❌ 商品采集失败: ${product.productName || product.productId}`, error);
-            throw error;
-        } finally {
-            // 释放标签页回池中
-            if (tabId) {
-                this.tabPoolManager.releaseTab(tabId);
+            // 🔧 新增：增强错误处理和分类
+            const errorType = this.classifyError(error);
+            console.error(`❌ 商品采集失败 [${errorType}]: ${product.productName || product.productId}`, {
+                error: error.message,
+                acquireTime: Date.now() - acquireStartTime,
+                tabId: tabId,
+                url: product.productUrl
+            });
+            
+            // 根据错误类型决定是否重试
+            if (errorType === 'TIMEOUT' || errorType === 'NETWORK') {
+                throw new Error(`[可重试] ${error.message}`);
+            } else {
+                throw error;
             }
+            
+        } finally {
+            // 🔧 新增：确保标签页一定被释放
+            if (tabId) {
+                try {
+                    // 先尝试清理标签页状态
+                    await chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
+                    
+                    // 释放标签页回池
+                    this.tabPoolManager.releaseTab(tabId);
+                    
+                    const totalDuration = Date.now() - acquireStartTime;
+                    console.log(`🔄 释放标签页 ${tabId}，总耗时: ${totalDuration}ms`);
+                } catch (releaseError) {
+                    console.error(`⚠️ 释放标签页 ${tabId} 时出错:`, releaseError);
+                    // 强制从池中移除可能有问题的标签页
+                    this.tabPoolManager.removeTabFromPool && this.tabPoolManager.removeTabFromPool(tabId);
+                }
+            }
+        }
+    }
+
+    /**
+     * 🔧 新增：错误分类方法
+     */
+    classifyError(error) {
+        const message = error.message.toLowerCase();
+        
+        if (message.includes('超时') || message.includes('timeout')) {
+            return 'TIMEOUT';
+        } else if (message.includes('网络') || message.includes('network') || message.includes('连接')) {
+            return 'NETWORK';
+        } else if (message.includes('权限') || message.includes('permission')) {
+            return 'PERMISSION';
+        } else if (message.includes('链接') || message.includes('url')) {
+            return 'URL_INVALID';
+        } else {
+            return 'UNKNOWN';
         }
     }
 
@@ -3760,6 +3839,16 @@ class TaskScheduler {
         this.completedTasks = [];
         this.failedTasks = [];
         this.isProcessing = false;
+        
+        // 🔧 新增：防崩溃保护机制
+        this.maxRetries = 3;
+        this.workerTimeoutMs = 60000; // 工作者超时60秒
+        this.emergencyStopThreshold = 10; // 连续失败10次触发紧急停止
+        this.consecutiveFailures = 0;
+        this.resourceMonitor = null;
+        
+        // 启动资源监控
+        this.startResourceMonitoring();
     }
 
     /**
@@ -3822,6 +3911,77 @@ class TaskScheduler {
         return results;
     }
 
+    // ============= 🔧 新增：防崩溃保护机制 =============
+
+    /**
+     * 启动资源监控
+     */
+    startResourceMonitoring() {
+        console.log('🔍 启动任务调度器资源监控...');
+        this.resourceMonitor = setInterval(() => {
+            this.checkResourceHealth();
+        }, 15000); // 每15秒检查一次
+    }
+
+    /**
+     * 检查资源健康状态
+     */
+    async checkResourceHealth() {
+        try {
+            // 检查工作者数量是否异常
+            if (this.activeWorkers > this.concurrency) {
+                console.warn(`⚠️ 工作者数量异常: ${this.activeWorkers}/${this.concurrency}`);
+                this.activeWorkers = Math.min(this.activeWorkers, this.concurrency);
+            }
+
+            // 检查连续失败次数
+            if (this.consecutiveFailures >= this.emergencyStopThreshold) {
+                console.error(`🚨 连续失败 ${this.consecutiveFailures} 次，触发紧急停止`);
+                await this.emergencyStop();
+                return;
+            }
+
+            // 检查系统资源
+            const systemTabCount = (await chrome.tabs.query({})).length;
+            if (systemTabCount > 20) {
+                console.warn(`⚠️ 系统标签页过多: ${systemTabCount}, 可能需要减缓处理速度`);
+                // 动态调整间隔
+                this.interval = Math.max(this.interval * 1.2, 3000);
+            }
+
+            console.log(`📊 调度器健康检查: 工作者 ${this.activeWorkers}/${this.concurrency}, 待处理 ${this.pendingTasks.length}, 连续失败 ${this.consecutiveFailures}`);
+
+        } catch (error) {
+            console.error('❌ 资源健康检查失败:', error);
+        }
+    }
+
+    /**
+     * 紧急停止处理
+     */
+    async emergencyStop() {
+        console.log('🚨 执行紧急停止...');
+        
+        this.isProcessing = false;
+        this.pendingTasks = [];
+        
+        // 等待所有工作者完成
+        const maxWaitTime = 10000; // 最多等待10秒
+        const startTime = Date.now();
+        
+        while (this.activeWorkers > 0 && (Date.now() - startTime) < maxWaitTime) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+        
+        console.log('🛑 紧急停止完成');
+        
+        // 重置状态
+        this.consecutiveFailures = 0;
+        this.activeWorkers = 0;
+    }
+
+    // ============= 防崩溃保护机制结束 =============
+
     /**
      * 工作者线程
      */
@@ -3835,34 +3995,68 @@ class TaskScheduler {
 
             console.log(`👷‍♂️ 工作者 ${workerId} 处理任务 ${task.id}: ${task.product.productName || task.product.productId}`);
 
+            // 🔧 新增：任务超时处理
+            let taskResult = null;
+            let taskError = null;
+            
             try {
-                const result = await task.processorFn(task.product);
+                // 使用Promise.race实现超时机制
+                taskResult = await Promise.race([
+                    task.processorFn(task.product),
+                    new Promise((_, reject) => 
+                        setTimeout(() => reject(new Error('任务处理超时')), this.workerTimeoutMs)
+                    )
+                ]);
                 
                 this.completedTasks.push({
                     id: task.id,
                     product: task.product,
-                    result: result,
+                    result: taskResult,
                     timestamp: new Date().toISOString()
                 });
 
                 console.log(`✅ 工作者 ${workerId} 完成任务 ${task.id}`);
+                
+                // 🔧 新增：重置连续失败计数
+                this.consecutiveFailures = 0;
 
             } catch (error) {
+                taskError = error;
                 console.error(`❌ 工作者 ${workerId} 任务 ${task.id} 失败:`, error);
                 
-                // 重试逻辑
-                if (task.retryCount < 2) {
+                // 🔧 新增：增强的重试逻辑
+                if (task.retryCount < this.maxRetries) {
                     task.retryCount++;
-                    this.pendingTasks.push(task);
-                    console.log(`🔄 任务 ${task.id} 重试 ${task.retryCount}/2`);
+                    
+                    // 指数退避延迟重试
+                    const retryDelay = Math.min(1000 * Math.pow(2, task.retryCount - 1), 10000);
+                    console.log(`🔄 任务 ${task.id} 将在 ${retryDelay}ms 后重试 ${task.retryCount}/${this.maxRetries}`);
+                    
+                    setTimeout(() => {
+                        if (this.isProcessing) {
+                            this.pendingTasks.push(task);
+                        }
+                    }, retryDelay);
                 } else {
+                    // 任务最终失败
                     this.failedTasks.push({
                         id: task.id,
                         product: task.product,
                         error: error.message,
                         timestamp: new Date().toISOString()
                     });
+                    
+                    // 🔧 新增：增加连续失败计数
+                    this.consecutiveFailures++;
+                    
+                    console.error(`💥 任务 ${task.id} 最终失败，连续失败次数: ${this.consecutiveFailures}`);
                 }
+            }
+
+            // 🔧 新增：紧急停止检查
+            if (this.consecutiveFailures >= this.emergencyStopThreshold) {
+                console.error(`🚨 连续失败达到阈值，工作者 ${workerId} 停止处理`);
+                break;
             }
 
             // 更新进度
@@ -3875,14 +4069,27 @@ class TaskScheduler {
                 });
             }
 
+            // 🔧 新增：动态间隔调整
+            let dynamicInterval = this.interval;
+            
+            // 如果最近有错误，增加间隔
+            if (taskError) {
+                dynamicInterval = Math.min(this.interval * 2, 5000);
+            }
+            
+            // 如果系统负载较高，增加间隔
+            if (this.pendingTasks.length > 20) {
+                dynamicInterval = Math.min(dynamicInterval * 1.5, 3000);
+            }
+
             // 任务间隔
             if (this.pendingTasks.length > 0) {
-                await new Promise(resolve => setTimeout(resolve, this.interval));
+                await new Promise(resolve => setTimeout(resolve, dynamicInterval));
             }
         }
 
         this.activeWorkers--;
-        console.log(`👷 工作者 ${workerId} 完成工作`);
+        console.log(`👷 工作者 ${workerId} 完成工作 (剩余工作者: ${this.activeWorkers})`);
     }
 
     /**
@@ -3890,6 +4097,14 @@ class TaskScheduler {
      */
     stop() {
         this.isProcessing = false;
+        
+        // 🔧 新增：停止资源监控
+        if (this.resourceMonitor) {
+            clearInterval(this.resourceMonitor);
+            this.resourceMonitor = null;
+            console.log('🛑 停止任务调度器资源监控');
+        }
+        
         console.log('🛑 任务调度器已停止');
     }
 }
@@ -3904,6 +4119,15 @@ class TabPoolManager {
         this.busyTabs = new Map(); // tabId -> 使用信息
         this.isInitialized = false;
         this.createdTabs = new Set(); // 跟踪所有创建的标签页
+        
+        // 🔧 新增：防崩溃保护机制
+        this.maxSystemTabs = 10; // 系统最大标签页限制
+        this.healthCheckInterval = null;
+        this.lastHealthCheck = Date.now();
+        this.leakDetectionThreshold = 30000; // 30秒未释放视为泄漏
+        
+        // 启动健康检查
+        this.startHealthMonitoring();
     }
 
     /**
@@ -3945,6 +4169,9 @@ class TabPoolManager {
             await this.initialize();
         }
 
+        // 🔧 新增：系统级标签页数量检查
+        await this.checkSystemResourcesBeforeAcquire();
+
         // 从池中获取可用标签页
         if (this.availableTabs.size > 0) {
             const tabId = this.availableTabs.values().next().value;
@@ -3977,11 +4204,221 @@ class TabPoolManager {
         }
     }
 
+    // ============= 🔧 新增：防崩溃保护机制 =============
+
+    /**
+     * 启动健康监控
+     */
+    startHealthMonitoring() {
+        console.log('🔍 启动标签页池健康监控...');
+        this.healthCheckInterval = setInterval(() => {
+            this.performHealthCheck();
+        }, 10000); // 每10秒检查一次
+    }
+
+    /**
+     * 执行健康检查
+     */
+    async performHealthCheck() {
+        try {
+            console.log('🔍 执行标签页池健康检查...');
+            
+            // 检查标签页泄漏
+            await this.detectAndCleanLeakedTabs();
+            
+            // 同步池状态与实际标签页状态
+            await this.syncPoolWithActualTabs();
+            
+            // 检查系统资源
+            await this.checkSystemResources();
+            
+            this.lastHealthCheck = Date.now();
+            
+        } catch (error) {
+            console.error('❌ 健康检查执行失败:', error);
+        }
+    }
+
+    /**
+     * 检测并清理泄漏的标签页
+     */
+    async detectAndCleanLeakedTabs() {
+        const now = Date.now();
+        const leakedTabs = [];
+        
+        for (const [tabId, info] of this.busyTabs) {
+            if (now - info.acquiredAt > this.leakDetectionThreshold) {
+                leakedTabs.push(tabId);
+            }
+        }
+        
+        if (leakedTabs.length > 0) {
+            console.warn(`⚠️ 检测到 ${leakedTabs.length} 个泄漏的标签页，执行清理...`);
+            
+            for (const tabId of leakedTabs) {
+                try {
+                    // 检查标签页是否仍然存在
+                    await chrome.tabs.get(tabId);
+                    // 如果存在且确实泄漏，强制释放
+                    this.forceReleaseTab(tabId);
+                    console.log(`🔄 强制释放泄漏标签页: ${tabId}`);
+                } catch (error) {
+                    // 标签页已不存在，从记录中移除
+                    this.removeTabFromPool(tabId);
+                    console.log(`🗑️ 移除不存在的标签页记录: ${tabId}`);
+                }
+            }
+        }
+    }
+
+    /**
+     * 同步池状态与实际标签页状态
+     */
+    async syncPoolWithActualTabs() {
+        try {
+            const actualTabs = new Set();
+            
+            // 获取所有实际存在的标签页
+            for (const tabId of this.createdTabs) {
+                try {
+                    await chrome.tabs.get(tabId);
+                    actualTabs.add(tabId);
+                } catch (error) {
+                    // 标签页不存在，需要清理
+                    this.removeTabFromPool(tabId);
+                    console.log(`🧹 清理不存在的标签页记录: ${tabId}`);
+                }
+            }
+            
+            // 如果池大小不足，补充标签页
+            const needsRefill = this.availableTabs.size + this.busyTabs.size < this.poolSize;
+            if (needsRefill && this.createdTabs.size < this.maxSystemTabs) {
+                const neededTabs = this.poolSize - (this.availableTabs.size + this.busyTabs.size);
+                await this.refillPool(Math.min(neededTabs, 2)); // 每次最多补充2个
+            }
+            
+        } catch (error) {
+            console.error('❌ 同步池状态失败:', error);
+        }
+    }
+
+    /**
+     * 检查系统资源
+     */
+    async checkSystemResources() {
+        try {
+            const allTabs = await chrome.tabs.query({});
+            const systemTabCount = allTabs.length;
+            
+            console.log(`📊 系统资源状态: 总标签页 ${systemTabCount}, 池标签页 ${this.createdTabs.size}, 可用 ${this.availableTabs.size}, 忙碌 ${this.busyTabs.size}`);
+            
+            if (systemTabCount > 15) {
+                console.warn(`⚠️ 系统标签页数量过多 (${systemTabCount}/15), 建议清理`);
+                // 可以在这里触发额外的清理逻辑
+            }
+            
+        } catch (error) {
+            console.error('❌ 检查系统资源失败:', error);
+        }
+    }
+
+    /**
+     * 检查系统资源（在获取标签页前）
+     */
+    async checkSystemResourcesBeforeAcquire() {
+        try {
+            const allTabs = await chrome.tabs.query({});
+            const systemTabCount = allTabs.length;
+            
+            if (systemTabCount >= this.maxSystemTabs) {
+                console.warn(`⚠️ 系统标签页数量达到限制 (${systemTabCount}/${this.maxSystemTabs}), 等待释放...`);
+                
+                // 等待一段时间再重试
+                await new Promise(resolve => setTimeout(resolve, 2000));
+                
+                // 再次检查，如果还是超限，触发强制清理
+                const newTabCount = (await chrome.tabs.query({})).length;
+                if (newTabCount >= this.maxSystemTabs) {
+                    await this.performEmergencyCleanup();
+                }
+            }
+            
+        } catch (error) {
+            console.error('❌ 系统资源检查失败:', error);
+        }
+    }
+
+    /**
+     * 执行紧急清理
+     */
+    async performEmergencyCleanup() {
+        console.log('🚨 执行紧急清理...');
+        
+        // 强制释放所有忙碌的标签页
+        const busyTabIds = Array.from(this.busyTabs.keys());
+        for (const tabId of busyTabIds) {
+            this.forceReleaseTab(tabId);
+        }
+        
+        console.log(`🧹 紧急清理完成，释放了 ${busyTabIds.length} 个忙碌标签页`);
+    }
+
+    /**
+     * 强制释放标签页
+     */
+    forceReleaseTab(tabId) {
+        if (this.busyTabs.has(tabId)) {
+            this.busyTabs.delete(tabId);
+            this.availableTabs.add(tabId);
+            console.log(`🔄 强制释放标签页 ${tabId} 回池`);
+        }
+    }
+
+    /**
+     * 从池中移除标签页
+     */
+    removeTabFromPool(tabId) {
+        this.availableTabs.delete(tabId);
+        this.busyTabs.delete(tabId);
+        this.createdTabs.delete(tabId);
+    }
+
+    /**
+     * 补充标签页池
+     */
+    async refillPool(count = 1) {
+        console.log(`🔄 补充标签页池 ${count} 个...`);
+        
+        try {
+            for (let i = 0; i < count; i++) {
+                if (this.createdTabs.size >= this.maxSystemTabs) {
+                    break;
+                }
+                
+                const tab = await this.createTab();
+                this.availableTabs.add(tab.id);
+                this.createdTabs.add(tab.id);
+                console.log(`✅ 补充标签页 ${tab.id}`);
+            }
+        } catch (error) {
+            console.error('❌ 补充标签页池失败:', error);
+        }
+    }
+
+    // ============= 防崩溃保护机制结束 =============
+
     /**
      * 清理标签页池
      */
     async cleanup() {
         console.log('🧹 清理标签页池...');
+        
+        // 🔧 新增：停止健康监控
+        if (this.healthCheckInterval) {
+            clearInterval(this.healthCheckInterval);
+            this.healthCheckInterval = null;
+            console.log('🛑 停止标签页池健康监控');
+        }
         
         // 关闭所有创建的标签页
         const closePromises = [];
