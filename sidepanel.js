@@ -944,7 +944,14 @@ class FeishuAPI {
                 fieldsToCreate.push({
                     field_name: productSalesField,
                     type: 2, // 数字类型
-                    description: `${dateStr}采集的商品销量数据`
+                    ui_type: "Number",
+                    property: {
+                        formatter: "0"
+                    },
+                    description: {
+                        text: `${dateStr}采集的商品销量数据`,
+                        disable_sync: true
+                    }
                 });
             }
             
@@ -953,7 +960,14 @@ class FeishuAPI {
                 fieldsToCreate.push({
                     field_name: storeSalesField,
                     type: 2, // 数字类型
-                    description: `${dateStr}采集的店铺销量数据`
+                    ui_type: "Number", 
+                    property: {
+                        formatter: "0"
+                    },
+                    description: {
+                        text: `${dateStr}采集的店铺销量数据`,
+                        disable_sync: true
+                    }
                 });
             }
 
@@ -1059,6 +1073,10 @@ class FeishuAPI {
             
             // 获取现有记录，用于匹配和更新
             const existingRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId);
+            console.log(`📊 获取到现有记录数量: ${existingRecords.length}`);
+            if (existingRecords.length > 0) {
+                console.log(`📋 现有记录商品ID列表:`, existingRecords.map(r => r.fields['商品ID']).join(', '));
+            }
             
             const updateResults = {
                 success: 0,
@@ -1084,51 +1102,110 @@ class FeishuAPI {
                 }
 
                 // 查找对应的记录
+                console.log(`🔍 开始查找商品ID: ${productId} 的记录`);
+                console.log(`📊 现有记录总数: ${existingRecords.length}`);
+                
                 const existingRecord = existingRecords.find(record => 
                     String(record.fields['商品ID']).trim() === String(productId).trim()
                 );
 
                 if (!existingRecord) {
+                    console.error(`❌ 未找到商品ID为 ${productId} 的记录`);
+                    console.log(`📋 所有现有商品ID:`, existingRecords.map(r => r.fields['商品ID']).slice(0, 10));
                     updateResults.notFound++;
                     updateResults.errors.push(`未找到商品ID为 ${productId} 的记录`);
                     continue;
                 }
+                
+                console.log(`✅ 找到匹配记录 - 商品ID: ${productId}, recordId: ${existingRecord.record_id}`);
+                console.log(`📋 找到的记录详细信息:`, JSON.stringify({
+                    record_id: existingRecord.record_id,
+                    商品ID: existingRecord.fields['商品ID'],
+                    商品名称: existingRecord.fields['商品名称'],
+                    当前商品销量: existingRecord.fields['商品销量'],
+                    当前店铺销量: existingRecord.fields['店铺销量']
+                }, null, 2));
 
                 // 准备更新数据
                 const updateData = {};
                 
+                console.log(`🔄 开始处理商品 ${productId} 的销量数据转换`);
+                console.log(`📋 原始数据:`, {
+                    productSales: result.data.productSales,
+                    storeSales: result.data.storeSales
+                });
+                console.log(`📊 目标字段:`, {
+                    productSalesField,
+                    storeSalesField
+                });
+                
                 // 提取销量数字
                 if (result.data.productSales) {
+                    console.log(`🔢 处理商品销量: ${result.data.productSales}`);
                     const productSalesNum = this.extractNumberFromSalesText(result.data.productSales);
+                    console.log(`📈 转换后的商品销量数字: ${productSalesNum}`);
                     if (productSalesNum !== null) {
                         updateData[productSalesField] = productSalesNum;
+                        console.log(`✅ 商品销量字段设置成功: ${productSalesField} = ${productSalesNum}`);
+                    } else {
+                        console.warn(`⚠️ 商品销量数字提取失败: ${result.data.productSales}`);
                     }
+                } else {
+                    console.log(`ℹ️ 无商品销量数据`);
                 }
                 
                 if (result.data.storeSales) {
+                    console.log(`🔢 处理店铺销量: ${result.data.storeSales}`);
                     const storeSalesNum = this.extractNumberFromSalesText(result.data.storeSales);
+                    console.log(`📈 转换后的店铺销量数字: ${storeSalesNum}`);
                     if (storeSalesNum !== null) {
                         updateData[storeSalesField] = storeSalesNum;
+                        console.log(`✅ 店铺销量字段设置成功: ${storeSalesField} = ${storeSalesNum}`);
+                    } else {
+                        console.warn(`⚠️ 店铺销量数字提取失败: ${result.data.storeSales}`);
                     }
+                } else {
+                    console.log(`ℹ️ 无店铺销量数据`);
                 }
+
+                console.log(`📦 最终更新数据对象:`, JSON.stringify(updateData, null, 2));
+
+                // 检查是否有数据需要更新
+                if (Object.keys(updateData).length === 0) {
+                    updateResults.failed++;
+                    updateResults.errors.push(`商品 ${productId} 没有有效的销量数据需要更新`);
+                    console.log(`⚠️ 商品 ${productId} 没有有效的销量数据需要更新`);
+                    continue;
+                }
+
+                console.log(`📝 准备更新商品 ${productId} 的数据:`, updateData);
 
                 // 更新记录
                 try {
+                    console.log(`🚀 开始调用updateRecord - 商品ID: ${productId}, recordId: ${existingRecord.record_id}`);
+                    
                     const updateResult = await this.updateRecord(
                         appId, appSecret, appToken, tableId, 
                         existingRecord.record_id, updateData
                     );
                     
+                    console.log(`📊 updateRecord返回结果 - 商品ID: ${productId}:`, JSON.stringify(updateResult, null, 2));
+                    
                     if (updateResult.success) {
                         updateResults.success++;
                         console.log(`✅ 成功更新商品 ${productId} 的时间序列数据`);
+                        console.log(`🎯 更新成功统计: ${updateResults.success}/${monitorResults.length}`);
                     } else {
                         updateResults.failed++;
+                        console.error(`❌ 更新商品 ${productId} 失败 - 错误: ${updateResult.error}`);
                         updateResults.errors.push(`更新商品 ${productId} 失败: ${updateResult.error}`);
+                        console.log(`💥 更新失败统计: ${updateResults.failed}/${monitorResults.length}`);
                     }
                 } catch (error) {
                     updateResults.failed++;
+                    console.error(`💥 更新商品 ${productId} 异常:`, error);
                     updateResults.errors.push(`更新商品 ${productId} 异常: ${error.message}`);
+                    console.log(`💥 异常统计: ${updateResults.failed}/${monitorResults.length}`);
                 }
 
                 // 添加延迟避免API限制
@@ -1190,24 +1267,45 @@ class FeishuAPI {
             const token = await this.ensureValidToken(appId, appSecret);
             
             const url = `https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records/${recordId}`;
+            
+            // 详细的请求日志
+            console.log(`🔄 开始更新记录 - recordId: ${recordId}`);
+            console.log(`📡 请求URL: ${url}`);
+            console.log(`📦 更新数据:`, JSON.stringify(updateData, null, 2));
+            
+            const requestBody = {
+                fields: updateData
+            };
+            
+            console.log(`📤 发送请求体:`, JSON.stringify(requestBody, null, 2));
+            
             const response = await fetch(url, {
                 method: 'PUT',
                 headers: {
                     'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({
-                    fields: updateData
-                })
+                body: JSON.stringify(requestBody)
             });
 
+            console.log(`📊 HTTP响应状态码: ${response.status}`);
+            console.log(`📊 HTTP响应状态文本: ${response.statusText}`);
+            
             const data = await response.json();
+            console.log(`📋 API完整响应:`, JSON.stringify(data, null, 2));
+            
             if (data.code === 0) {
+                console.log(`✅ API响应成功 - recordId: ${recordId}`);
+                if (data.data && data.data.record) {
+                    console.log(`📝 更新后的记录:`, JSON.stringify(data.data.record, null, 2));
+                }
                 return { success: true, record: data.data.record };
             } else {
+                console.error(`❌ API响应失败 - recordId: ${recordId}, 错误码: ${data.code}, 错误信息: ${data.msg}`);
                 return { success: false, error: `[${data.code}] ${data.msg}` };
             }
         } catch (error) {
+            console.error(`💥 更新记录异常 - recordId: ${recordId}, 错误:`, error);
             return { success: false, error: error.message };
         }
     }
@@ -1216,7 +1314,22 @@ class FeishuAPI {
      * 从销量文本中提取数字
      */
     extractNumberFromSalesText(salesText) {
-        if (!salesText || typeof salesText !== 'string') {
+        // 处理空值
+        if (!salesText && salesText !== 0) {
+            return null;
+        }
+        
+        // 如果输入已经是数字类型，直接验证并返回
+        if (typeof salesText === 'number') {
+            if (!isNaN(salesText) && salesText >= 0) {
+                return Math.round(salesText);
+            } else {
+                return null;
+            }
+        }
+        
+        // 如果不是字符串类型，尝试转换
+        if (typeof salesText !== 'string') {
             return null;
         }
 
