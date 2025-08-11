@@ -1150,150 +1150,364 @@ class FeishuAPI {
     }
 
     /**
-     * 批量更新时间序列数据
+     * 批量更新时间序列数据（增强版：包含验证和重试功能）
      */
     async batchUpdateTimeSeriesData(appId, appSecret, appToken, tableId, monitorResults, date = null) {
         try {
             const dateStr = date || this.getCurrentDateString();
-            console.log(`📊 开始批量更新时间序列数据: ${dateStr}`);
+            console.log(`📅 开始批量更新时间序列数据: ${dateStr}`);
             console.log(`📋 待更新商品数量: ${monitorResults.length}`);
 
-            // 确保时间序列字段存在
+            // 1. 确保时间序列字段存在
+            console.log('🔧 确保时间序列字段存在...');
             const fieldsResult = await this.ensureTimeSeriesFields(appId, appSecret, appToken, tableId, dateStr);
             if (!fieldsResult.success) {
                 throw new Error(`创建时间序列字段失败: ${fieldsResult.error}`);
             }
 
             const { productSalesField, storeSalesField } = fieldsResult;
+            console.log(`✅ 时间序列字段就绪: ${productSalesField}, ${storeSalesField}`);
             
-            // 获取现有记录，用于匹配和更新
+            // 2. 获取现有记录，用于匹配和更新
+            console.log('📊 获取现有记录中...');
             const existingRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId);
             console.log(`📊 获取到现有记录数量: ${existingRecords.length}`);
             if (existingRecords.length > 0) {
-                console.log(`📋 现有记录商品ID列表:`, existingRecords.map(r => r.fields['商品ID']).join(', '));
+                console.log(`📋 现有记录商品ID列表:`, existingRecords.slice(0, 5).map(r => r.fields['商品ID']).join(', ') + (existingRecords.length > 5 ? '...' : ''));
             }
             
-            const updateResults = {
-                success: 0,
-                failed: 0,
-                notFound: 0,
-                errors: []
+            // 3. 预处理数据
+            console.log('🚀 开始批量数据预处理...');
+            const { batchUpdateData, expectedProductIds, originalData } = this.preprocessTimeSeriesData(
+                monitorResults, existingRecords, productSalesField, storeSalesField
+            );
+            
+            console.log(`📦 准备批量更新 ${batchUpdateData.length} 条记录`);
+            console.log(`📋 预期更新商品ID: [${expectedProductIds.slice(0, 3).join(', ')}${expectedProductIds.length > 3 ? '...' : ''}]`);
+
+            // 4. 执行首次批量更新
+            const firstAttemptResult = await this.executeTimeSeriesUpdate(
+                appId, appSecret, appToken, tableId, batchUpdateData, '首次'
+            );
+
+            // 5. 验证更新结果
+            console.log('🔍 等待飞书数据同步 (3秒)...');
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            
+            console.log('🔎 正在验证时间序列字段更新结果...');
+            const verificationResult = await this.verifyTimeSeriesUpdate(
+                appId, appSecret, appToken, tableId, 
+                expectedProductIds, productSalesField, storeSalesField
+            );
+
+            console.log(`📊 验证完成: 成功 ${verificationResult.successIds.length} 个商品，失败 ${verificationResult.failedIds.length} 个商品`);
+            if (verificationResult.successIds.length > 0) {
+                console.log(`✅ 验证成功商品: [${verificationResult.successIds.slice(0, 3).join(', ')}${verificationResult.successIds.length > 3 ? '...' : ''}]`);
+            }
+            if (verificationResult.failedIds.length > 0) {
+                console.log(`❌ 验证失败商品: [${verificationResult.failedIds.slice(0, 3).join(', ')}${verificationResult.failedIds.length > 3 ? '...' : ''}]`);
+            }
+
+            let retryResult = { success: 0, failed: 0, errors: [] };
+            
+            // 6. 智能重试逻辑
+            if (verificationResult.failedIds.length > 0 && 
+                verificationResult.failedIds.length < expectedProductIds.length * 0.6) {
+                
+                console.log(`🔄 发现 ${verificationResult.failedIds.length} 个商品时间序列更新失败，准备重试...`);
+                
+                // 准备重试数据
+                const retryData = batchUpdateData.filter(item => 
+                    verificationResult.failedIds.includes(item.productId)
+                );
+                
+                console.log('⏱️ 等待5秒后开始重试...');
+                await new Promise(resolve => setTimeout(resolve, 5000));
+                
+                // 执行重试
+                console.log(`🔄 重试更新失败商品的时间序列数据...`);
+                retryResult = await this.executeTimeSeriesUpdate(
+                    appId, appSecret, appToken, tableId, retryData, '重试'
+                );
+                
+                // 重试后再次验证
+                console.log('🔍 重试验证中...');
+                await new Promise(resolve => setTimeout(resolve, 2000));
+                
+                const retryVerificationResult = await this.verifyTimeSeriesUpdate(
+                    appId, appSecret, appToken, tableId, 
+                    verificationResult.failedIds, productSalesField, storeSalesField
+                );
+                
+                console.log(`✅ 重试完成: 额外成功 ${retryVerificationResult.successIds.length} 个，最终失败 ${retryVerificationResult.failedIds.length} 个`);
+                
+                // 更新最终失败列表
+                verificationResult.finalFailedIds = retryVerificationResult.failedIds;
+                verificationResult.retrySuccessIds = retryVerificationResult.successIds;
+            } else {
+                verificationResult.finalFailedIds = verificationResult.failedIds;
+                verificationResult.retrySuccessIds = [];
+            }
+
+            // 7. 汇总最终结果
+            const finalResult = {
+                totalRecords: expectedProductIds.length,
+                firstAttempt: {
+                    success: verificationResult.successIds.length,
+                    failed: verificationResult.failedIds.length,
+                    failedIds: verificationResult.failedIds
+                },
+                retryAttempt: {
+                    success: verificationResult.retrySuccessIds ? verificationResult.retrySuccessIds.length : 0,
+                    failed: verificationResult.finalFailedIds ? verificationResult.finalFailedIds.length : 0,
+                    failedIds: verificationResult.finalFailedIds || []
+                },
+                finalResult: {
+                    totalSuccess: verificationResult.successIds.length + (verificationResult.retrySuccessIds ? verificationResult.retrySuccessIds.length : 0),
+                    totalFailed: verificationResult.finalFailedIds ? verificationResult.finalFailedIds.length : 0,
+                    failedRecords: this.extractFailedRecords(verificationResult.finalFailedIds || [], originalData),
+                    successRate: Math.round((verificationResult.successIds.length + (verificationResult.retrySuccessIds ? verificationResult.retrySuccessIds.length : 0)) / expectedProductIds.length * 100) + '%'
+                },
+                dateStr: dateStr,
+                productSalesField: productSalesField,
+                storeSalesField: storeSalesField,
+                errors: [...firstAttemptResult.errors, ...retryResult.errors]
             };
 
-            // === 优化：批量处理数据，提升10倍性能 ===
-            console.log('🚀 开始批量数据预处理...');
+            console.log('🎉 时间序列数据更新完成！');
+            console.log(`📊 最终统计: 成功 ${finalResult.finalResult.totalSuccess} 个商品，失败 ${finalResult.finalResult.totalFailed} 个商品`);
+            console.log(`📅 更新日期: ${dateStr}`);
+            console.log(`🔧 更新字段: ${productSalesField}, ${storeSalesField}`);
             
-            // 1. 预处理：批量验证和准备更新数据
-            const batchUpdateData = [];
-            const validResults = monitorResults.filter(result => result.success && result.product);
-            
-            console.log(`📊 有效监控结果: ${validResults.length}/${monitorResults.length}`);
-            updateResults.failed = monitorResults.length - validResults.length;
-
-            for (const result of validResults) {
-                const product = result.product;
-                const productId = product.productId;
-                
-                if (!productId) {
-                    updateResults.failed++;
-                    updateResults.errors.push('商品缺少ID');
-                    continue;
-                }
-
-                // 查找对应的记录
-                const existingRecord = existingRecords.find(record => 
-                    String(record.fields['商品ID']).trim() === String(productId).trim()
-                );
-
-                if (!existingRecord) {
-                    updateResults.notFound++;
-                    updateResults.errors.push(`未找到商品ID为 ${productId} 的记录`);
-                    continue;
-                }
-
-                // 准备更新数据
-                const updateData = {};
-                
-                // 提取商品销量
-                if (result.data.productSales) {
-                    const productSalesNum = this.extractNumberFromSalesText(result.data.productSales);
-                    if (productSalesNum !== null) {
-                        updateData[productSalesField] = productSalesNum;
-                    }
-                }
-                
-                // 提取店铺销量
-                if (result.data.storeSales) {
-                    const storeSalesNum = this.extractNumberFromSalesText(result.data.storeSales);
-                    if (storeSalesNum !== null) {
-                        updateData[storeSalesField] = storeSalesNum;
-                    }
-                }
-
-                // 检查是否有数据需要更新
-                if (Object.keys(updateData).length === 0) {
-                    updateResults.failed++;
-                    updateResults.errors.push(`商品 ${productId} 没有有效的销量数据需要更新`);
-                    continue;
-                }
-
-                // 添加到批量更新队列
-                batchUpdateData.push({
-                    recordId: existingRecord.record_id,
-                    fields: updateData,
-                    productId: productId // 用于日志
-                });
+            if (finalResult.finalResult.totalFailed > 0) {
+                console.log(`❌ 最终失败的商品ID: [${finalResult.retryAttempt.failedIds.slice(0, 5).join(', ')}${finalResult.retryAttempt.failedIds.length > 5 ? '...' : ''}]`);
             }
 
-            console.log(`📦 准备批量更新 ${batchUpdateData.length} 条记录`);
-            console.log('📋 批量更新预览:', batchUpdateData.slice(0, 2).map(item => ({
-                productId: item.productId,
-                recordId: item.recordId,
-                fieldCount: Object.keys(item.fields).length,
-                fields: Object.keys(item.fields)
-            })));
-
-            // 2. 执行批量更新（性能提升关键）
-            if (batchUpdateData.length > 0) {
-                console.log('🚀 开始调用批量更新API...');
-                
-                try {
-                    const batchResult = await this.batchUpdateRecords(
-                        appId, appSecret, appToken, tableId, 
-                        batchUpdateData,
-                        (progress) => {
-                            console.log(`📊 批量更新进度: ${progress.current}/${progress.total} - ${progress.status}`);
-                        }
-                    );
-
-                    // 合并结果
-                    updateResults.success = batchResult.success;
-                    updateResults.failed += batchResult.failed;
-                    updateResults.errors.push(...batchResult.errors);
-
-                    console.log('✅ 批量更新完成！', {
-                        成功数量: batchResult.success,
-                        失败数量: batchResult.failed,
-                        总处理: batchUpdateData.length,
-                        性能提升: '约10倍速度提升'
-                    });
-
-                } catch (batchError) {
-                    console.error('❌ 批量更新异常:', batchError);
-                    updateResults.failed += batchUpdateData.length;
-                    updateResults.errors.push(`批量更新异常: ${batchError.message}`);
-                }
-            } else {
-                console.log('⚠️ 没有有效数据需要更新');
-            }
-
-            console.log('📊 批量更新时间序列数据完成:', updateResults);
-            return updateResults;
+            return finalResult;
 
         } catch (error) {
             console.error('❌ 批量更新时间序列数据失败:', error);
             throw error;
         }
+    }
+
+    /**
+     * 预处理时间序列数据
+     */
+    preprocessTimeSeriesData(monitorResults, existingRecords, productSalesField, storeSalesField) {
+        const batchUpdateData = [];
+        const expectedProductIds = [];
+        const originalData = new Map();
+        const validResults = monitorResults.filter(result => result.success && result.product);
+        
+        console.log(`📊 有效监控结果: ${validResults.length}/${monitorResults.length}`);
+
+        for (const result of validResults) {
+            const product = result.product;
+            const productId = product.productId;
+            
+            if (!productId) {
+                continue;
+            }
+
+            // 查找对应的记录
+            const existingRecord = existingRecords.find(record => 
+                String(record.fields['商品ID']).trim() === String(productId).trim()
+            );
+
+            if (!existingRecord) {
+                console.log(`⚠️ 未找到商品ID为 ${productId} 的记录，跳过`);
+                continue;
+            }
+
+            // 准备更新数据
+            const updateData = {};
+            
+            // 提取商品销量
+            if (result.data.productSales) {
+                const productSalesNum = this.extractNumberFromSalesText(result.data.productSales);
+                if (productSalesNum !== null) {
+                    updateData[productSalesField] = productSalesNum;
+                }
+            }
+            
+            // 提取店铺销量
+            if (result.data.storeSales) {
+                const storeSalesNum = this.extractNumberFromSalesText(result.data.storeSales);
+                if (storeSalesNum !== null) {
+                    updateData[storeSalesField] = storeSalesNum;
+                }
+            }
+
+            // 检查是否有数据需要更新
+            if (Object.keys(updateData).length === 0) {
+                console.log(`⚠️ 商品 ${productId} 没有有效的销量数据需要更新`);
+                continue;
+            }
+
+            // 添加到批量更新队列
+            batchUpdateData.push({
+                recordId: existingRecord.record_id,
+                fields: updateData,
+                productId: productId
+            });
+            
+            expectedProductIds.push(productId);
+            originalData.set(productId, result);
+        }
+        
+        return { batchUpdateData, expectedProductIds, originalData };
+    }
+
+    /**
+     * 执行时间序列更新
+     */
+    async executeTimeSeriesUpdate(appId, appSecret, appToken, tableId, batchUpdateData, stage = '') {
+        const result = { success: 0, failed: 0, errors: [] };
+        
+        if (batchUpdateData.length === 0) {
+            console.log(`⚠️ ${stage}: 没有数据需要更新`);
+            return result;
+        }
+        
+        console.log(`📤 ${stage}: 正在批量更新 ${batchUpdateData.length} 条时间序列数据...`);
+        
+        try {
+            const batchResult = await this.batchUpdateRecords(
+                appId, appSecret, appToken, tableId, 
+                batchUpdateData,
+                (progress) => {
+                    console.log(`📊 ${stage}更新进度: ${progress.current}/${progress.total} - ${progress.status}`);
+                }
+            );
+
+            result.success = batchResult.success;
+            result.failed = batchResult.failed;
+            result.errors = batchResult.errors;
+
+            console.log(`✅ ${stage}批量更新完成: 成功 ${result.success} 条，失败 ${result.failed} 条`);
+
+        } catch (batchError) {
+            console.error(`❌ ${stage}批量更新异常:`, batchError);
+            result.failed = batchUpdateData.length;
+            result.errors.push(`${stage}批量更新异常: ${batchError.message}`);
+        }
+        
+        return result;
+    }
+
+    /**
+     * 验证时间序列更新结果（修复版：使用getAllRecordsWithIds避免search API问题）
+     */
+    async verifyTimeSeriesUpdate(appId, appSecret, appToken, tableId, expectedProductIds, productSalesField, storeSalesField) {
+        const result = {
+            successIds: [],
+            failedIds: [],
+            verificationDetails: {
+                expectedCount: expectedProductIds.length,
+                foundCount: 0,
+                missingFields: []
+            }
+        };
+        
+        if (expectedProductIds.length === 0) {
+            return result;
+        }
+        
+        try {
+            console.log(`🔍 开始验证 ${expectedProductIds.length} 个商品的时间序列字段...`);
+            console.log(`🔧 验证字段: ${productSalesField}, ${storeSalesField}`);
+            
+            // 使用现有的可靠方法获取所有记录（避免search API的400错误）
+            const allRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId);
+            console.log(`📊 获取到所有记录数量: ${allRecords.length}`);
+            
+            // 创建商品ID到记录的映射，提高查找效率
+            const recordsMap = new Map();
+            for (const record of allRecords) {
+                const productId = record.fields['商品ID'];
+                if (productId) {
+                    recordsMap.set(String(productId).trim(), record);
+                }
+            }
+            
+            console.log(`🗂️ 创建商品ID映射: ${recordsMap.size} 个记录`);
+            
+            // 验证每个预期的商品ID
+            for (const expectedProductId of expectedProductIds) {
+                const productIdStr = String(expectedProductId).trim();
+                const record = recordsMap.get(productIdStr);
+                
+                if (!record) {
+                    // 记录不存在
+                    result.failedIds.push(expectedProductId);
+                    result.verificationDetails.missingFields.push(expectedProductId);
+                    console.log(`❌ 商品 ${expectedProductId}: 记录不存在`);
+                    continue;
+                }
+                
+                // 检查时间序列字段是否有值
+                const productSalesValue = record.fields[productSalesField];
+                const storeSalesValue = record.fields[storeSalesField];
+                
+                const hasProductSales = productSalesValue !== null && productSalesValue !== undefined && productSalesValue !== '';
+                const hasStoreSales = storeSalesValue !== null && storeSalesValue !== undefined && storeSalesValue !== '';
+                
+                if (hasProductSales || hasStoreSales) {
+                    // 至少有一个字段有值，视为成功
+                    result.successIds.push(expectedProductId);
+                    result.verificationDetails.foundCount++;
+                    
+                    console.log(`✅ 商品 ${expectedProductId}: ${productSalesField}=${productSalesValue}, ${storeSalesField}=${storeSalesValue}`);
+                } else {
+                    // 两个字段都没有值，视为失败
+                    result.failedIds.push(expectedProductId);
+                    result.verificationDetails.missingFields.push(expectedProductId);
+                    
+                    console.log(`❌ 商品 ${expectedProductId}: 时间序列字段都为空 (${productSalesField}=${productSalesValue}, ${storeSalesField}=${storeSalesValue})`);
+                }
+            }
+            
+            console.log(`🎯 验证结果统计:`);
+            console.log(`   - 预期验证: ${result.verificationDetails.expectedCount} 个商品`);
+            console.log(`   - 成功验证: ${result.successIds.length} 个商品`);
+            console.log(`   - 失败验证: ${result.failedIds.length} 个商品`);
+            console.log(`   - 找到记录: ${result.verificationDetails.foundCount} 个商品`);
+            
+            if (result.successIds.length > 0) {
+                console.log(`✅ 验证成功的商品ID: [${result.successIds.slice(0, 5).join(', ')}${result.successIds.length > 5 ? '...' : ''}]`);
+            }
+            
+            if (result.failedIds.length > 0) {
+                console.log(`❌ 验证失败的商品ID: [${result.failedIds.slice(0, 5).join(', ')}${result.failedIds.length > 5 ? '...' : ''}]`);
+            }
+            
+        } catch (error) {
+            console.error('❌ 验证时间序列更新异常:', error);
+            // 验证异常时，将所有商品标记为失败
+            result.failedIds = [...expectedProductIds];
+            result.verificationDetails.missingFields = [...expectedProductIds];
+            
+            console.log(`⚠️ 由于验证异常，将所有 ${expectedProductIds.length} 个商品标记为失败`);
+        }
+        
+        return result;
+    }
+
+    /**
+     * 提取失败记录的详细信息
+     */
+    extractFailedRecords(failedIds, originalData) {
+        return failedIds.map(productId => {
+            const originalRecord = originalData.get(productId);
+            return {
+                productId: productId,
+                productName: originalRecord?.product?.productName || '',
+                productUrl: originalRecord?.product?.productUrl || '',
+                productSales: originalRecord?.data?.productSales || '',
+                storeSales: originalRecord?.data?.storeSales || ''
+            };
+        });
     }
 
     /**
@@ -3425,32 +3639,86 @@ class XiaohongshuSidePanel {
                 const progressSection = document.getElementById('batchProgressSection');
                 const currentProduct = document.getElementById('currentProduct');
                 progressSection.style.display = 'block';
-                currentProduct.innerHTML = `正在保存数据到飞书表格...`;
+                
+                // 详细进度反馈：开始保存阶段
+                currentProduct.innerHTML = `📅 准备更新时间序列数据到飞书表格...`;
+                await new Promise(resolve => setTimeout(resolve, 500)); // 让用户看到进度
                 
                 const { appId, appSecret, appToken, tableId } = this.feishuConfig;
+                
+                // 设置进度更新回调
+                currentProduct.innerHTML = `🔧 确保时间序列字段存在...`;
+                await new Promise(resolve => setTimeout(resolve, 300));
+                
+                currentProduct.innerHTML = `📤 正在批量更新时间序列数据...`;
                 const updateResult = await this.feishuAPI.batchUpdateTimeSeriesData(
                     appId, appSecret, appToken, tableId, successResults
                 );
                 
                 console.log('📊 时间序列数据更新结果:', updateResult);
                 
+                // 显示验证进度
+                currentProduct.innerHTML = `🔍 验证数据保存结果...`;
+                await new Promise(resolve => setTimeout(resolve, 500));
+                
+                // 显示最终结果
+                if (updateResult.finalResult) {
+                    const { totalSuccess, totalFailed, successRate } = updateResult.finalResult;
+                    currentProduct.innerHTML = `✅ 时间序列数据保存完成: 成功 ${totalSuccess} 个，失败 ${totalFailed} 个 (${successRate})`;
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                } else {
+                    currentProduct.innerHTML = `⚠️ 数据保存完成，但结果格式异常`;
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                }
+                
                 // 再次隐藏进度区域
                 progressSection.style.display = 'none';
                 
-                // 显示保存结果
-                if (updateResult.success > 0) {
-                    this.showToast(`监控完成！成功: ${successCount}，已保存 ${updateResult.success} 条到表格`, 'success');
+                // 显示保存结果（适配新的返回结果结构）
+                if (updateResult.finalResult && updateResult.finalResult.totalSuccess > 0) {
+                    const { totalSuccess, totalFailed, successRate } = updateResult.finalResult;
+                    this.showToast(`监控完成！成功: ${successCount}，时间序列数据保存: 成功 ${totalSuccess} 个，失败 ${totalFailed} 个 (${successRate})`, 'success');
+                    
+                    // 如果有失败的记录，显示详细信息
+                    if (totalFailed > 0) {
+                        console.log('⚠️ 时间序列数据保存失败的商品:', updateResult.retryAttempt.failedIds);
+                        this.showToast(`注意: ${totalFailed} 个商品的时间序列数据保存失败，详细信息请查看控制台`, 'warning');
+                    }
                 } else {
-                    this.showToast(`监控完成！成功: ${successCount}，但数据保存失败`, 'warning');
+                    this.showToast(`监控完成！成功: ${successCount}，但时间序列数据保存失败`, 'warning');
+                    
+                    // 显示失败详情
+                    if (updateResult.errors && updateResult.errors.length > 0) {
+                        console.log('❌ 保存失败原因:', updateResult.errors);
+                    }
                 }
                 
-                // 保存更新结果到实例中用于结果展示
-                this.timeSeriesUpdateResult = updateResult;
+                // 保存更新结果到实例中用于结果展示（适配新结构）
+                this.timeSeriesUpdateResult = {
+                    success: updateResult.finalResult ? updateResult.finalResult.totalSuccess : 0,
+                    failed: updateResult.finalResult ? updateResult.finalResult.totalFailed : successCount,
+                    errors: updateResult.errors || [],
+                    details: updateResult, // 保存完整的结果用于调试
+                    dateStr: updateResult.dateStr,
+                    successRate: updateResult.finalResult ? updateResult.finalResult.successRate : '0%'
+                };
                 
             } catch (error) {
                 console.error('❌ 保存时间序列数据失败:', error);
+                
+                // 隐藏进度区域
+                const progressSection = document.getElementById('batchProgressSection');
+                progressSection.style.display = 'none';
+                
                 this.showToast(`监控完成！成功: ${successCount}，但保存失败: ${error.message}`, 'warning');
-                this.timeSeriesUpdateResult = { success: 0, failed: successCount, errors: [error.message] };
+                this.timeSeriesUpdateResult = { 
+                    success: 0, 
+                    failed: successCount, 
+                    errors: [error.message],
+                    details: null,
+                    dateStr: new Date().toLocaleDateString(),
+                    successRate: '0%'
+                };
             }
         } else {
             this.showToast(`监控完成！成功: ${successCount}, 失败: ${failCount}`, 'success');
@@ -3475,18 +3743,48 @@ class XiaohongshuSidePanel {
         const successCount = this.batchResults.filter(r => r.success).length;
         const failCount = this.batchResults.filter(r => !r.success).length;
         
-        // 包含时间序列数据保存统计
+        // 包含时间序列数据保存统计（增强版：显示验证和重试详情）
         let saveStatsHtml = '';
         if (this.timeSeriesUpdateResult) {
             const saveResult = this.timeSeriesUpdateResult;
+            const details = saveResult.details;
+            
             saveStatsHtml = `
-                <div class="save-stats">
-                    <span class="save-label">表格保存:</span>
-                    <span class="stat-item ${saveResult.success > 0 ? 'success' : 'error'}">
-                        成功: ${saveResult.success || 0}
-                    </span>
-                    ${saveResult.failed > 0 ? `<span class="stat-item error">失败: ${saveResult.failed}</span>` : ''}
-                    ${saveResult.notFound > 0 ? `<span class="stat-item warning">未找到: ${saveResult.notFound}</span>` : ''}
+                <div class="save-stats enhanced">
+                    <div class="save-header">
+                        <span class="save-label">📊 时间序列数据保存结果</span>
+                        <span class="save-date">${saveResult.dateStr || ''}</span>
+                    </div>
+                    <div class="save-summary">
+                        <span class="stat-item ${saveResult.success > 0 ? 'success' : 'error'}">
+                            ✅ 最终成功: ${saveResult.success || 0}
+                        </span>
+                        <span class="stat-item ${saveResult.failed > 0 ? 'error' : 'success'}">
+                            ❌ 最终失败: ${saveResult.failed || 0}
+                        </span>
+                        <span class="stat-item success-rate">
+                            📈 成功率: ${saveResult.successRate || '0%'}
+                        </span>
+                    </div>
+                    ${details && details.firstAttempt && details.retryAttempt ? `
+                        <div class="save-details">
+                            <div class="attempt-result">
+                                <span class="attempt-label">首次保存:</span>
+                                <span class="attempt-stats">成功 ${details.firstAttempt.success}，失败 ${details.firstAttempt.failed}</span>
+                            </div>
+                            ${details.retryAttempt.success > 0 || details.retryAttempt.failed > 0 ? `
+                                <div class="attempt-result">
+                                    <span class="attempt-label">重试保存:</span>
+                                    <span class="attempt-stats">成功 ${details.retryAttempt.success}，失败 ${details.retryAttempt.failed}</span>
+                                </div>
+                            ` : ''}
+                        </div>
+                    ` : ''}
+                    ${details && details.productSalesField && details.storeSalesField ? `
+                        <div class="save-fields">
+                            <span class="field-info">📋 更新字段: ${details.productSalesField}, ${details.storeSalesField}</span>
+                        </div>
+                    ` : ''}
                 </div>
             `;
         }
@@ -3531,16 +3829,38 @@ class XiaohongshuSidePanel {
             }
         }).join('');
         
-        // 显示保存错误（如果有）
-        if (this.timeSeriesUpdateResult && this.timeSeriesUpdateResult.errors.length > 0) {
+        // 显示保存错误（如果有）（增强版：包含失败商品详情）
+        if (this.timeSeriesUpdateResult && (this.timeSeriesUpdateResult.errors.length > 0 || this.timeSeriesUpdateResult.failed > 0)) {
+            const saveResult = this.timeSeriesUpdateResult;
+            const details = saveResult.details;
+            
             resultsList.innerHTML += `
-                <div class="save-errors">
-                    <h4>数据保存问题：</h4>
-                    ${this.timeSeriesUpdateResult.errors.slice(0, 5).map(error => `
-                        <div class="error-item">⚠️ ${error}</div>
-                    `).join('')}
-                    ${this.timeSeriesUpdateResult.errors.length > 5 ? `
-                        <div class="error-item">... 还有 ${this.timeSeriesUpdateResult.errors.length - 5} 条错误</div>
+                <div class="save-errors enhanced">
+                    ${saveResult.errors.length > 0 ? `
+                        <h4>⚠️ 数据保存问题：</h4>
+                        ${saveResult.errors.slice(0, 5).map(error => `
+                            <div class="error-item">❌ ${error}</div>
+                        `).join('')}
+                        ${saveResult.errors.length > 5 ? `
+                            <div class="error-item">... 还有 ${saveResult.errors.length - 5} 条错误</div>
+                        ` : ''}
+                    ` : ''}
+                    
+                    ${details && details.retryAttempt && details.retryAttempt.failedIds && details.retryAttempt.failedIds.length > 0 ? `
+                        <div class="failed-products">
+                            <h5>🔄 最终保存失败的商品 (${details.retryAttempt.failedIds.length}个)：</h5>
+                            <div class="failed-products-list">
+                                ${details.retryAttempt.failedIds.slice(0, 10).map(productId => `
+                                    <span class="failed-product-id">📦 ${productId}</span>
+                                `).join('')}
+                                ${details.retryAttempt.failedIds.length > 10 ? `
+                                    <span class="failed-product-more">... 还有 ${details.retryAttempt.failedIds.length - 10} 个商品</span>
+                                ` : ''}
+                            </div>
+                            <div class="retry-info">
+                                <small>💡 这些商品的时间序列数据保存失败，建议稍后手动重新监控</small>
+                            </div>
+                        </div>
                     ` : ''}
                 </div>
             `;

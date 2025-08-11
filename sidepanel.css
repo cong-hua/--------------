@@ -875,6 +875,167 @@ body {
     margin-top: var(--spacing-xs);
 }
 
+/* 增强版保存结果样式 */
+.save-stats.enhanced {
+    background: linear-gradient(135deg, var(--info-light) 0%, var(--primary-light) 100%);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    padding: var(--spacing-md);
+    margin: var(--spacing-sm) 0;
+}
+
+.save-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--spacing-sm);
+    padding-bottom: var(--spacing-xs);
+    border-bottom: 1px solid var(--border-light);
+}
+
+.save-label {
+    font-weight: 600;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+}
+
+.save-date {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+    background: var(--surface);
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+}
+
+.save-summary {
+    display: flex;
+    gap: var(--spacing-sm);
+    flex-wrap: wrap;
+    margin-bottom: var(--spacing-sm);
+}
+
+.save-summary .stat-item {
+    background: var(--background);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+}
+
+.save-summary .stat-item.success-rate {
+    background: var(--success-light);
+    color: var(--success);
+    border-color: var(--success);
+}
+
+.save-details {
+    background: var(--background);
+    border-radius: var(--radius-sm);
+    padding: var(--spacing-sm);
+    margin-bottom: var(--spacing-sm);
+}
+
+.attempt-result {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: var(--spacing-xs) 0;
+}
+
+.attempt-result:not(:last-child) {
+    border-bottom: 1px solid var(--border-light);
+    margin-bottom: var(--spacing-xs);
+}
+
+.attempt-label {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+.attempt-stats {
+    font-size: var(--font-size-xs);
+    color: var(--text-primary);
+}
+
+.save-fields {
+    background: var(--surface);
+    border-radius: var(--radius-sm);
+    padding: var(--spacing-sm);
+}
+
+.field-info {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+    font-family: monospace;
+}
+
+/* 增强版错误显示样式 */
+.save-errors.enhanced {
+    background: var(--error-light);
+    border: 1px solid var(--error);
+    border-radius: var(--radius-md);
+    padding: var(--spacing-md);
+    margin: var(--spacing-sm) 0;
+}
+
+.save-errors.enhanced h4 {
+    color: var(--error);
+    margin-bottom: var(--spacing-sm);
+    font-size: var(--font-size-sm);
+}
+
+.save-errors.enhanced h5 {
+    color: var(--warning);
+    margin: var(--spacing-sm) 0 var(--spacing-xs) 0;
+    font-size: var(--font-size-xs);
+}
+
+.failed-products {
+    margin-top: var(--spacing-sm);
+    background: var(--background);
+    border-radius: var(--radius-sm);
+    padding: var(--spacing-sm);
+}
+
+.failed-products-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-xs);
+    margin-bottom: var(--spacing-sm);
+}
+
+.failed-product-id {
+    background: var(--warning-light);
+    color: var(--warning);
+    border: 1px solid var(--warning);
+    border-radius: var(--radius-sm);
+    padding: 2px 6px;
+    font-size: var(--font-size-xs);
+    font-family: monospace;
+}
+
+.failed-product-more {
+    background: var(--surface);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px 6px;
+    font-size: var(--font-size-xs);
+    font-style: italic;
+}
+
+.retry-info {
+    border-top: 1px solid var(--border-light);
+    padding-top: var(--spacing-xs);
+}
+
+.retry-info small {
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+}
+
 /* 响应式调整 */
 @media (max-height: 600px) {
     .container {
@@ -888,5 +1049,19 @@ body {
     
     .history-list {
         max-height: 120px;
+    }
+    
+    .save-stats.enhanced {
+        padding: var(--spacing-sm);
+    }
+    
+    .save-summary {
+        flex-direction: column;
+        gap: var(--spacing-xs);
+    }
+    
+    .failed-products-list {
+        max-height: 60px;
+        overflow-y: auto;
     }
 }
