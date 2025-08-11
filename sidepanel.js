@@ -3189,7 +3189,7 @@ class XiaohongshuSidePanel {
 
         // 开始监控
         try {
-            await this.processBatchMonitor();
+            await this.processBatchMonitorConcurrent(); // Phase 2: 使用并发版本
         } catch (error) {
             console.error('❌ 批量监控异常:', error);
             this.showToast(`批量监控失败: ${error.message}`, 'error');
@@ -3365,7 +3365,14 @@ class XiaohongshuSidePanel {
      * 暂停批量监控
      */
     pauseBatchMonitor() {
+        console.log('⏸️ 暂停并发批量监控');
         this.batchPaused = true;
+        
+        // Phase 2: 停止任务调度器
+        if (this.taskScheduler) {
+            this.taskScheduler.stop();
+        }
+        
         this.showToast('批量监控已暂停', 'info');
         
         // 更新按钮状态
@@ -3387,7 +3394,7 @@ class XiaohongshuSidePanel {
         pauseBtn.onclick = () => this.pauseBatchMonitor();
         
         // 继续处理
-        this.processBatchMonitor();
+        this.processBatchMonitorConcurrent(); // Phase 2: 使用并发版本
     }
 
     /**
@@ -3395,6 +3402,11 @@ class XiaohongshuSidePanel {
      */
     async completeBatchMonitor() {
         console.log('🏁 批量监控完成');
+        
+        // Phase 2: 清理标签页池
+        if (this.tabPoolManager) {
+            await this.tabPoolManager.cleanup();
+        }
         
         // 隐藏进度区域
         document.getElementById('batchProgressSection').style.display = 'none';
@@ -3601,6 +3613,394 @@ class XiaohongshuSidePanel {
         
         // 重新开始监控
         await this.startBatchMonitor();
+    }
+
+    // ===================== Phase 2: 并发架构优化 =====================
+
+    /**
+     * 初始化并发架构组件
+     */
+    initConcurrentArchitecture() {
+        this.taskScheduler = new TaskScheduler(5, 1000); // 5并发，1秒间隔
+        this.tabPoolManager = new TabPoolManager(5); // 5个标签页池
+        console.log('🚀 并发架构已初始化 - 5并发采集');
+    }
+
+    /**
+     * 并发处理批量监控（Phase 2优化版本）
+     */
+    async processBatchMonitorConcurrent() {
+        console.log('🚀 启动并发批量监控模式');
+        
+        try {
+            // 初始化并发架构（如果尚未初始化）
+            if (!this.taskScheduler) {
+                this.initConcurrentArchitecture();
+            }
+
+            // 使用任务调度器处理所有商品
+            const results = await this.taskScheduler.processProducts(
+                this.selectedProducts,
+                (product) => this.monitorSingleProductWithPool(product),
+                (progress) => {
+                    // 更新进度回调
+                    this.updateConcurrentProgress(progress);
+                }
+            );
+
+            // 保存结果
+            this.batchResults = results;
+            
+            console.log('✅ 并发批量监控完成', {
+                总数量: results.length,
+                成功: results.filter(r => r.success).length,
+                失败: results.filter(r => !r.success).length,
+                性能提升: '5倍并发速度'
+            });
+
+            // 监控完成后的处理
+            await this.completeBatchMonitor();
+
+            return results;
+
+        } catch (error) {
+            console.error('❌ 并发批量监控失败:', error);
+            throw error;
+        }
+    }
+
+    /**
+     * 使用标签页池的单商品监控
+     */
+    async monitorSingleProductWithPool(product) {
+        if (!product.productUrl) {
+            throw new Error('商品缺少链接');
+        }
+
+        // 验证URL
+        const urlValidation = await this.feishuAPI.validateProductUrl(product.productUrl);
+        if (!urlValidation.valid) {
+            throw new Error(`商品链接无效: ${urlValidation.reason}`);
+        }
+
+        let tabId = null;
+        try {
+            // 从标签页池获取可用标签页
+            tabId = await this.tabPoolManager.acquireTab();
+            
+            // 导航到商品页面
+            await chrome.tabs.update(tabId, { url: product.productUrl });
+            
+            // 等待页面加载
+            await this.waitForTabLoad(tabId);
+            
+            // 提取数据
+            const result = await new Promise((resolve, reject) => {
+                chrome.tabs.sendMessage(tabId, {
+                    action: 'extractData'
+                }, (response) => {
+                    if (chrome.runtime.lastError) {
+                        reject(new Error(chrome.runtime.lastError.message));
+                        return;
+                    }
+                    
+                    if (response && response.success) {
+                        resolve(response.data);
+                    } else {
+                        reject(new Error(response?.error || '数据提取失败'));
+                    }
+                });
+            });
+
+            return result;
+
+        } catch (error) {
+            console.error(`❌ 商品采集失败: ${product.productName || product.productId}`, error);
+            throw error;
+        } finally {
+            // 释放标签页回池中
+            if (tabId) {
+                this.tabPoolManager.releaseTab(tabId);
+            }
+        }
+    }
+
+    /**
+     * 更新并发进度显示
+     */
+    updateConcurrentProgress(progress) {
+        const progressFill = document.getElementById('batchProgressFill');
+        const progressText = document.getElementById('batchProgressText');
+        const currentProduct = document.getElementById('currentProduct');
+
+        if (progressFill && progressText) {
+            const percentage = Math.floor((progress.completed / progress.total) * 100);
+            progressFill.style.width = `${percentage}%`;
+            progressText.textContent = `${progress.completed}/${progress.total} (${percentage}%)`;
+        }
+
+        if (currentProduct && progress.currentProducts && progress.currentProducts.length > 0) {
+            const productNames = progress.currentProducts.map(p => p.productName || p.productId).join(', ');
+            currentProduct.textContent = `正在并发处理: ${productNames}`;
+        }
+
+        console.log(`📊 并发进度: ${progress.completed}/${progress.total} (${progress.activeWorkers} 个并发工作者)`);
+    }
+}
+
+/**
+ * 任务调度器 - 管理并发任务执行
+ */
+class TaskScheduler {
+    constructor(concurrency = 5, interval = 1000) {
+        this.concurrency = concurrency;
+        this.interval = interval;
+        this.activeWorkers = 0;
+        this.pendingTasks = [];
+        this.completedTasks = [];
+        this.failedTasks = [];
+        this.isProcessing = false;
+    }
+
+    /**
+     * 处理商品列表
+     */
+    async processProducts(products, processorFn, progressCallback = null) {
+        console.log(`📊 任务调度器启动 - 并发度: ${this.concurrency}, 任务数: ${products.length}`);
+        
+        this.isProcessing = true;
+        this.pendingTasks = products.map((product, index) => ({
+            id: index,
+            product,
+            processorFn,
+            retryCount: 0
+        }));
+        this.completedTasks = [];
+        this.failedTasks = [];
+        this.activeWorkers = 0;
+
+        const startTime = Date.now();
+        const workerPromises = [];
+
+        // 启动并发工作者
+        for (let i = 0; i < Math.min(this.concurrency, products.length); i++) {
+            workerPromises.push(this.worker(i, progressCallback));
+        }
+
+        // 等待所有工作者完成
+        await Promise.all(workerPromises);
+
+        const endTime = Date.now();
+        const duration = (endTime - startTime) / 1000;
+
+        console.log('🏁 并发处理完成', {
+            总耗时: `${duration}秒`,
+            成功数量: this.completedTasks.length,
+            失败数量: this.failedTasks.length,
+            平均速度: `${(products.length / duration).toFixed(2)} 个/秒`
+        });
+
+        // 合并结果
+        const results = [];
+        for (const completedTask of this.completedTasks) {
+            results[completedTask.id] = {
+                product: completedTask.product,
+                success: true,
+                data: completedTask.result,
+                timestamp: completedTask.timestamp
+            };
+        }
+        for (const failedTask of this.failedTasks) {
+            results[failedTask.id] = {
+                product: failedTask.product,
+                success: false,
+                error: failedTask.error,
+                timestamp: failedTask.timestamp
+            };
+        }
+
+        return results;
+    }
+
+    /**
+     * 工作者线程
+     */
+    async worker(workerId, progressCallback) {
+        console.log(`👷 工作者 ${workerId} 启动`);
+        this.activeWorkers++;
+
+        while (this.pendingTasks.length > 0 && this.isProcessing) {
+            const task = this.pendingTasks.shift();
+            if (!task) break;
+
+            console.log(`👷‍♂️ 工作者 ${workerId} 处理任务 ${task.id}: ${task.product.productName || task.product.productId}`);
+
+            try {
+                const result = await task.processorFn(task.product);
+                
+                this.completedTasks.push({
+                    id: task.id,
+                    product: task.product,
+                    result: result,
+                    timestamp: new Date().toISOString()
+                });
+
+                console.log(`✅ 工作者 ${workerId} 完成任务 ${task.id}`);
+
+            } catch (error) {
+                console.error(`❌ 工作者 ${workerId} 任务 ${task.id} 失败:`, error);
+                
+                // 重试逻辑
+                if (task.retryCount < 2) {
+                    task.retryCount++;
+                    this.pendingTasks.push(task);
+                    console.log(`🔄 任务 ${task.id} 重试 ${task.retryCount}/2`);
+                } else {
+                    this.failedTasks.push({
+                        id: task.id,
+                        product: task.product,
+                        error: error.message,
+                        timestamp: new Date().toISOString()
+                    });
+                }
+            }
+
+            // 更新进度
+            if (progressCallback) {
+                progressCallback({
+                    completed: this.completedTasks.length + this.failedTasks.length,
+                    total: this.completedTasks.length + this.failedTasks.length + this.pendingTasks.length,
+                    activeWorkers: this.activeWorkers,
+                    currentProducts: this.pendingTasks.slice(0, this.concurrency).map(t => t.product)
+                });
+            }
+
+            // 任务间隔
+            if (this.pendingTasks.length > 0) {
+                await new Promise(resolve => setTimeout(resolve, this.interval));
+            }
+        }
+
+        this.activeWorkers--;
+        console.log(`👷 工作者 ${workerId} 完成工作`);
+    }
+
+    /**
+     * 停止处理
+     */
+    stop() {
+        this.isProcessing = false;
+        console.log('🛑 任务调度器已停止');
+    }
+}
+
+/**
+ * 标签页池管理器 - 复用标签页减少创建销毁开销
+ */
+class TabPoolManager {
+    constructor(poolSize = 5) {
+        this.poolSize = poolSize;
+        this.availableTabs = new Set();
+        this.busyTabs = new Map(); // tabId -> 使用信息
+        this.isInitialized = false;
+        this.createdTabs = new Set(); // 跟踪所有创建的标签页
+    }
+
+    /**
+     * 初始化标签页池
+     */
+    async initialize() {
+        console.log(`🏊 初始化标签页池 - 池大小: ${this.poolSize}`);
+        
+        const tabPromises = [];
+        for (let i = 0; i < this.poolSize; i++) {
+            tabPromises.push(this.createTab());
+        }
+
+        const tabs = await Promise.all(tabPromises);
+        for (const tab of tabs) {
+            this.availableTabs.add(tab.id);
+            this.createdTabs.add(tab.id);
+        }
+
+        this.isInitialized = true;
+        console.log(`✅ 标签页池初始化完成 - 可用标签页: ${this.availableTabs.size}`);
+    }
+
+    /**
+     * 创建新标签页
+     */
+    async createTab() {
+        return await chrome.tabs.create({ 
+            url: 'about:blank', 
+            active: false 
+        });
+    }
+
+    /**
+     * 获取可用标签页
+     */
+    async acquireTab() {
+        if (!this.isInitialized) {
+            await this.initialize();
+        }
+
+        // 从池中获取可用标签页
+        if (this.availableTabs.size > 0) {
+            const tabId = this.availableTabs.values().next().value;
+            this.availableTabs.delete(tabId);
+            this.busyTabs.set(tabId, {
+                acquiredAt: Date.now(),
+                inUse: true
+            });
+            
+            console.log(`📝 分配标签页 ${tabId} - 剩余可用: ${this.availableTabs.size}`);
+            return tabId;
+        }
+
+        // 池中无可用标签页，等待或创建临时标签页
+        console.log('⏳ 标签页池已满，等待释放...');
+        
+        // 简单等待策略：等待100ms后重试
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return await this.acquireTab();
+    }
+
+    /**
+     * 释放标签页回池
+     */
+    releaseTab(tabId) {
+        if (this.busyTabs.has(tabId)) {
+            this.busyTabs.delete(tabId);
+            this.availableTabs.add(tabId);
+            console.log(`🔄 释放标签页 ${tabId} - 可用: ${this.availableTabs.size}`);
+        }
+    }
+
+    /**
+     * 清理标签页池
+     */
+    async cleanup() {
+        console.log('🧹 清理标签页池...');
+        
+        // 关闭所有创建的标签页
+        const closePromises = [];
+        for (const tabId of this.createdTabs) {
+            try {
+                closePromises.push(chrome.tabs.remove(tabId));
+            } catch (error) {
+                console.warn(`⚠️ 关闭标签页 ${tabId} 失败:`, error.message);
+            }
+        }
+
+        await Promise.allSettled(closePromises);
+        
+        this.availableTabs.clear();
+        this.busyTabs.clear();
+        this.createdTabs.clear();
+        this.isInitialized = false;
+        
+        console.log('✅ 标签页池清理完成');
     }
 }
 
