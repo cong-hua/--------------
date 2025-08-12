@@ -466,6 +466,13 @@ class BatchInputAdapter {
             if (existingProductIds.has(productId)) {
                 // 已存在，准备更新
                 const existingRecord = existingRecords.products.find(p => p.productId === productId);
+                
+                // 🛡️ Sprint 1: 添加错误处理增强 - 防止undefined.recordId错误
+                if (!existingRecord) {
+                    console.warn(`⚠️ 商品 ${productId} 存在于集合中但找不到有效记录，跳过更新`);
+                    return;
+                }
+                
                 toUpdate.push({
                     recordId: existingRecord.recordId,
                     productId: productId,
@@ -611,6 +618,30 @@ class FeishuAPI {
     }
 
     /**
+     * 统一飞书富文本字段值提取函数
+     * 解决飞书多维表格字段返回数组格式的问题
+     */
+    static extractFieldValue(fieldValue) {
+        if (!fieldValue) return null;
+        
+        // 处理飞书富文本字段：[{text: "actual_value", type: "text"}]
+        if (Array.isArray(fieldValue)) {
+            if (fieldValue.length > 0 && fieldValue[0]?.text !== undefined) {
+                return String(fieldValue[0].text).trim();
+            }
+            return null;
+        }
+        
+        // 处理普通字段值
+        if (typeof fieldValue === 'string') {
+            return fieldValue.trim();
+        }
+        
+        // 处理数字等其他类型
+        return String(fieldValue);
+    }
+
+    /**
      * 获取访问令牌
      */
     async getAccessToken(appId, appSecret) {
@@ -746,9 +777,9 @@ class FeishuAPI {
                 
                 if (data.code === 0) {
                     data.data.items.forEach(record => {
-                        const productId = record.fields[productIdField];
+                        const productId = FeishuAPI.extractFieldValue(record.fields[productIdField]);
                         if (productId) {
-                            existingIds.add(String(productId));
+                            existingIds.add(productId);
                         }
                     });
 
@@ -800,12 +831,12 @@ class FeishuAPI {
                     data.data.items.forEach(record => {
                         const product = {
                             recordId: record.record_id,
-                            productId: record.fields['商品ID'],
-                            productName: record.fields['商品名称'],
-                            productUrl: record.fields['商品链接'],
-                            currentProductSales: record.fields['商品销量'],
-                            currentStoreSales: record.fields['店铺销量'],
-                            lastMonitorTime: record.fields['采集时间'],
+                            productId: FeishuAPI.extractFieldValue(record.fields['商品ID']),
+                            productName: FeishuAPI.extractFieldValue(record.fields['商品名称']),
+                            productUrl: FeishuAPI.extractFieldValue(record.fields['商品链接']),
+                            currentProductSales: FeishuAPI.extractFieldValue(record.fields['商品销量']),
+                            currentStoreSales: FeishuAPI.extractFieldValue(record.fields['店铺销量']),
+                            lastMonitorTime: FeishuAPI.extractFieldValue(record.fields['采集时间']),
                             // 获取最新的销量字段（时间序列字段）
                             latestSalesData: this.extractLatestSalesData(record.fields)
                         };
@@ -823,8 +854,65 @@ class FeishuAPI {
                 }
             }
 
-            console.log(`✅ 获取商品列表完成，共找到 ${products.length} 个商品`);
-            console.log('📋 商品列表预览:', products.slice(0, 3).map(p => ({
+            // 🎯 Sprint 2: 实现智能记录选择逻辑 - 处理重复商品ID记录
+            const originalCount = products.length;
+            const productGroups = new Map();
+            
+            // 按商品ID分组
+            products.forEach(product => {
+                const productId = product.productId;
+                if (!productId) return;
+                
+                if (!productGroups.has(productId)) {
+                    productGroups.set(productId, []);
+                }
+                productGroups.get(productId).push(product);
+            });
+            
+            // 智能选择最佳记录
+            const deduplicatedProducts = [];
+            let duplicateCount = 0;
+            
+            productGroups.forEach((records, productId) => {
+                if (records.length === 1) {
+                    // 单一记录，直接使用
+                    deduplicatedProducts.push(records[0]);
+                } else {
+                    // 多个记录，智能选择
+                    duplicateCount += records.length - 1;
+                    console.warn(`⚠️ 商品 ${productId} 发现 ${records.length} 条重复记录，执行智能选择`);
+                    
+                    // 智能选择逻辑：优先级从高到低
+                    const selectedRecord = records.reduce((best, current) => {
+                        // 1. 优先选择有最新监控时间的记录
+                        if (current.lastMonitorTime && !best.lastMonitorTime) return current;
+                        if (!current.lastMonitorTime && best.lastMonitorTime) return best;
+                        
+                        // 2. 优先选择有销量数据的记录
+                        const currentHasSales = current.currentProductSales || current.currentStoreSales;
+                        const bestHasSales = best.currentProductSales || best.currentStoreSales;
+                        if (currentHasSales && !bestHasSales) return current;
+                        if (!currentHasSales && bestHasSales) return best;
+                        
+                        // 3. 优先选择有商品名称的记录
+                        if (current.productName && !best.productName) return current;
+                        if (!current.productName && best.productName) return best;
+                        
+                        // 4. 优先选择有商品链接的记录
+                        if (current.productUrl && !best.productUrl) return current;
+                        if (!current.productUrl && best.productUrl) return best;
+                        
+                        // 5. 默认返回第一个（保持稳定性）
+                        return best;
+                    });
+                    
+                    console.log(`✅ 商品 ${productId} 选择记录 ${selectedRecord.recordId}`);
+                    deduplicatedProducts.push(selectedRecord);
+                }
+            });
+
+            console.log(`✅ 获取商品列表完成，原始 ${originalCount} 个商品，去重后 ${deduplicatedProducts.length} 个商品，去除 ${duplicateCount} 个重复记录`);
+            console.log('📋 商品列表预览:', deduplicatedProducts.slice(0, 3).map(p => ({
                 商品ID: p.productId,
                 商品名称: p.productName?.substring(0, 20) + '...',
                 是否有链接: !!p.productUrl
@@ -832,8 +920,8 @@ class FeishuAPI {
 
             return {
                 success: true,
-                products: products,
-                total: products.length
+                products: deduplicatedProducts,
+                total: deduplicatedProducts.length
             };
         } catch (error) {
             console.error('❌ 获取商品列表失败:', error);
@@ -1855,9 +1943,9 @@ class FeishuAPI {
                 continue;
             }
 
-            // 查找对应的记录
+            // 🎯 Sprint 2: 优化字段提取逻辑
             const existingRecord = existingRecords.find(record => 
-                String(record.fields['商品ID']).trim() === String(productId).trim()
+                String(FeishuAPI.extractFieldValue(record.fields['商品ID']) || '').trim() === String(productId).trim()
             );
 
             if (!existingRecord) {
@@ -1974,10 +2062,10 @@ class FeishuAPI {
             const allRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId);
             console.log(`📊 获取到所有记录数量: ${allRecords.length}`);
             
-            // 创建商品ID到记录的映射，提高查找效率
+            // 🎯 Sprint 2: 优化字段提取逻辑 - 创建商品ID到记录的映射，提高查找效率
             const recordsMap = new Map();
             for (const record of allRecords) {
-                const productId = record.fields['商品ID'];
+                const productId = FeishuAPI.extractFieldValue(record.fields['商品ID']);
                 if (productId) {
                     recordsMap.set(String(productId).trim(), record);
                 }
@@ -1998,9 +2086,9 @@ class FeishuAPI {
                     continue;
                 }
                 
-                // 检查时间序列字段是否有值
-                const productSalesValue = record.fields[productSalesField];
-                const storeSalesValue = record.fields[storeSalesField];
+                // 🎯 Sprint 2: 优化字段提取逻辑 - 检查时间序列字段是否有值
+                const productSalesValue = FeishuAPI.extractFieldValue(record.fields[productSalesField]);
+                const storeSalesValue = FeishuAPI.extractFieldValue(record.fields[storeSalesField]);
                 
                 const hasProductSales = productSalesValue !== null && productSalesValue !== undefined && productSalesValue !== '';
                 const hasStoreSales = storeSalesValue !== null && storeSalesValue !== undefined && storeSalesValue !== '';
