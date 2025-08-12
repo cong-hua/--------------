@@ -3192,18 +3192,40 @@ class FeishuDuplicateCleanup {
         // 获取完整的记录数据用于重复检测
         try {
             const allRecords = await this.getAllRecordsForDuplicateCheck();
+            console.log(`📊 获取到 ${allRecords.length} 条记录，开始分析重复数据...`);
+            
             const productIdGroups = new Map();
             
-            // 按productId分组
-            allRecords.forEach(record => {
-                const productId = this.extractFieldValue(record.fields['商品ID']);
-                if (!productId) return;
+            // 按productId分组，添加安全检查
+            allRecords.forEach((record, index) => {
+                // 安全检查：确保记录结构正确
+                if (!record || !record.fields) {
+                    console.warn(`⚠️ 跳过格式异常的记录 ${index + 1}:`, record);
+                    return;
+                }
                 
+                // 提取商品ID - 添加字段存在性检查
+                if (!record.fields['商品ID']) {
+                    console.warn(`⚠️ 跳过无商品ID字段的记录 ${index + 1}`, record.fields);
+                    return;
+                }
+                
+                const productId = this.extractFieldValue(record.fields['商品ID']);
+                if (!productId || productId.trim() === '') {
+                    console.warn(`⚠️ 跳过商品ID为空的记录 ${index + 1}`);
+                    return;
+                }
+                
+                // 分组处理
                 if (!productIdGroups.has(productId)) {
                     productIdGroups.set(productId, []);
                 }
                 productIdGroups.get(productId).push(record);
             });
+            
+            // 统计有效记录数
+            const validRecordCount = productIdGroups.size;
+            console.log(`📋 有效商品记录: ${validRecordCount} 个`);
             
             // 找出重复组
             const duplicateGroups = [];
@@ -3217,10 +3239,11 @@ class FeishuDuplicateCleanup {
                         count: records.length
                     });
                     duplicateCount += records.length - 1; // 减去要保留的1个
+                    console.log(`🔍 发现重复商品: ${productId} (${records.length}条记录)`);
                 }
             });
             
-            console.log(`📊 扫描完成: 总记录 ${allRecords.length}, 重复记录 ${duplicateCount}, 重复组 ${duplicateGroups.length}`);
+            console.log(`📊 扫描完成: 总记录 ${allRecords.length}, 有效记录 ${validRecordCount}, 重复记录 ${duplicateCount}, 重复组 ${duplicateGroups.length}`);
             
             return {
                 totalRecords: allRecords.length,
