@@ -6,23 +6,23 @@
 }
 
 :root {
-    /* 小红书品牌色系 */
-    --primary-color: #FF6B9D;
-    --primary-hover: #FF5A8D;
-    --primary-light: #FFF0F4;
-    --secondary-color: #FF8BA7;
-    --accent-color: #FF4D6D;
+    /* 蓝色调现代简约色系 */
+    --primary-color: #2563EB;
+    --primary-hover: #1D4ED8;
+    --primary-light: #EFF6FF;
+    --secondary-color: #3B82F6;
+    --accent-color: #1E40AF;
     
-    /* 中性色系 */
-    --background: #FFFFFF;
-    --surface: #FAFAFA;
+    /* 中性色系 - 冷色调 */
+    --background: #F8FAFC;
+    --surface: #F1F5F9;
     --card-bg: #FFFFFF;
-    --border: #E5E5E5;
-    --border-light: #F0F0F0;
-    --text-primary: #333333;
-    --text-secondary: #666666;
-    --text-muted: #999999;
-    --text-light: #CCCCCC;
+    --border: #E2E8F0;
+    --border-light: #F1F5F9;
+    --text-primary: #1E293B;
+    --text-secondary: #64748B;
+    --text-muted: #94A3B8;
+    --text-light: #CBD5E1;
     
     /* 状态色系 */
     --success: #4CAF50;
@@ -38,7 +38,7 @@
     --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05);
     --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.07);
     --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.1);
-    --shadow-hover: 0 8px 25px rgba(255, 107, 157, 0.15);
+    --shadow-hover: 0 8px 25px rgba(37, 99, 235, 0.15);
     
     /* 圆角 */
     --radius-sm: 6px;
@@ -111,12 +111,23 @@ body {
     margin: 0;
 }
 
-.version {
-    font-size: var(--font-size-xs);
+.settings-btn {
     background: rgba(255, 255, 255, 0.2);
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
-    font-weight: 500;
+    border: none;
+    padding: 8px;
+    border-radius: var(--radius-md);
+    color: white;
+    cursor: pointer;
+    font-size: 16px;
+    transition: all 0.2s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.settings-btn:hover {
+    background: rgba(255, 255, 255, 0.3);
+    transform: scale(1.05);
 }
 
 /* 卡片样式 */
@@ -229,20 +240,6 @@ body {
     font-weight: normal;
 }
 
-/* 当显示多行模式时，调整input-actions的位置 */
-.input-group.batch-mode .input-actions {
-    top: 12px;
-    transform: none;
-}
-
-.input-actions {
-    position: absolute;
-    right: 4px;
-    top: 50%;
-    transform: translateY(-50%);
-    display: flex;
-    gap: 2px;
-}
 
 /* 按钮样式 */
 .btn {
@@ -410,35 +407,6 @@ body {
     font-size: var(--font-size-lg);
 }
 
-.copy-btn {
-    background: none;
-    border: none;
-    cursor: pointer;
-    font-size: var(--font-size-md);
-    opacity: 0.6;
-    transition: all 0.2s ease;
-    padding: var(--spacing-xs);
-    border-radius: var(--radius-sm);
-}
-
-.copy-btn:hover {
-    opacity: 1;
-    background: var(--primary-light);
-}
-
-.result-actions {
-    display: flex;
-    gap: var(--spacing-sm);
-    margin-top: var(--spacing-lg);
-    flex-wrap: wrap;
-}
-
-.result-actions .btn {
-    flex: 1;
-    min-width: 0;
-    padding: var(--spacing-sm) var(--spacing-md);
-    font-size: var(--font-size-sm);
-}
 
 /* 历史记录 */
 .history-list {
@@ -555,42 +523,6 @@ body {
     display: block;
 }
 
-/* 底部 */
-.footer {
-    margin-top: var(--spacing-lg);
-    padding-top: var(--spacing-lg);
-    border-top: 1px solid var(--border-light);
-    text-align: center;
-}
-
-.footer-links {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: var(--spacing-md);
-    margin-bottom: var(--spacing-md);
-}
-
-.footer-links a {
-    color: var(--primary-color);
-    text-decoration: none;
-    font-size: var(--font-size-sm);
-    transition: all 0.2s ease;
-}
-
-.footer-links a:hover {
-    color: var(--primary-hover);
-    text-decoration: underline;
-}
-
-.divider {
-    color: var(--text-light);
-}
-
-.footer-info {
-    font-size: var(--font-size-xs);
-    color: var(--text-muted);
-}
 
 /* 消息提示 */
 .toast {
@@ -1087,6 +1019,204 @@ body {
 .retry-info small {
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
+}
+
+/* 设置面板样式 */
+.settings-panel {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1000;
+    display: none;
+}
+
+.settings-panel.show {
+    display: flex;
+}
+
+.settings-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(2px);
+}
+
+.settings-content {
+    position: relative;
+    width: 100%;
+    max-width: 380px;
+    height: 100%;
+    background: var(--card-bg);
+    margin-left: auto;
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    animation: slideInRight 0.3s ease;
+}
+
+@keyframes slideInRight {
+    from {
+        transform: translateX(100%);
+    }
+    to {
+        transform: translateX(0);
+    }
+}
+
+.settings-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--spacing-lg);
+    border-bottom: 1px solid var(--border-light);
+    background: linear-gradient(135deg, var(--primary-color), var(--secondary-color));
+    color: white;
+}
+
+.settings-header h2 {
+    margin: 0;
+    font-size: var(--font-size-lg);
+    font-weight: 600;
+}
+
+.close-btn {
+    background: rgba(255, 255, 255, 0.2);
+    border: none;
+    padding: 8px;
+    border-radius: var(--radius-sm);
+    color: white;
+    cursor: pointer;
+    font-size: 14px;
+    transition: all 0.2s ease;
+}
+
+.close-btn:hover {
+    background: rgba(255, 255, 255, 0.3);
+    transform: scale(1.05);
+}
+
+.settings-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--spacing-lg);
+}
+
+.settings-group {
+    margin-bottom: var(--spacing-xxl);
+}
+
+.settings-group:last-child {
+    margin-bottom: 0;
+}
+
+.group-title {
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: var(--spacing-lg);
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    padding-bottom: var(--spacing-sm);
+    border-bottom: 1px solid var(--border-light);
+}
+
+/* 帮助链接样式 */
+.help-links {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-md);
+    margin-bottom: var(--spacing-lg);
+}
+
+.help-link {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-md);
+    background: var(--surface);
+    border-radius: var(--radius-md);
+    text-decoration: none;
+    color: var(--text-primary);
+    transition: all 0.2s ease;
+    border: 1px solid var(--border-light);
+}
+
+.help-link:hover {
+    background: var(--primary-light);
+    border-color: var(--primary-color);
+    color: var(--primary-color);
+    transform: translateX(2px);
+}
+
+.app-info {
+    text-align: center;
+    padding: var(--spacing-md);
+    background: var(--surface);
+    border-radius: var(--radius-md);
+    color: var(--text-muted);
+    font-size: var(--font-size-sm);
+    border: 1px solid var(--border-light);
+}
+
+/* Main Monitor Section样式 */
+.main-monitor-section .mode-switch {
+    display: flex;
+    background: var(--surface);
+    border-radius: var(--radius-lg);
+    padding: var(--spacing-xs);
+    margin-bottom: var(--spacing-lg);
+    border: 1px solid var(--border-light);
+}
+
+.main-monitor-section .switch-option {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--spacing-md);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    position: relative;
+}
+
+.main-monitor-section .switch-option input[type="radio"] {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.main-monitor-section .switch-option span {
+    font-size: var(--font-size-md);
+    font-weight: 500;
+    color: var(--text-secondary);
+    transition: all 0.2s ease;
+}
+
+.main-monitor-section .switch-option:has(input:checked) {
+    background: var(--primary-color);
+    color: white;
+    box-shadow: var(--shadow-sm);
+}
+
+.main-monitor-section .switch-option:has(input:checked) span {
+    color: white;
+}
+
+.main-monitor-section .switch-option:hover:not(:has(input:checked)) {
+    background: var(--border-light);
+}
+
+/* 手动输入和批量内容的显示控制 */
+.manual-content, .batch-content {
+    animation: fadeIn 0.3s ease;
 }
 
 /* 响应式调整 */

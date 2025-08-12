@@ -30,18 +30,15 @@ class InputModeManager {
         this.isBatchMode = false;
         this.singleInput = document.getElementById('productUrl');
         this.batchInput = document.getElementById('batchUrlInput');
-        this.indicator = document.getElementById('inputIndicator');
-        this.modeText = document.getElementById('modeText');
-        this.countText = document.getElementById('countText');
-        this.toggleBtn = document.getElementById('toggleModeBtn');
+        // 指示器元素已删除，简化界面
+        // toggleBtn已删除，使用键盘快捷键切换
         this.inputGroup = this.singleInput.closest('.input-group');
         
         this.initEventListeners();
     }
     
     initEventListeners() {
-        // 模式切换按钮
-        this.toggleBtn?.addEventListener('click', () => this.toggleMode());
+        // 模式切换按钮已删除，保留键盘快捷键
         
         // Ctrl+Enter快捷键切换模式
         this.singleInput?.addEventListener('keydown', (e) => {
@@ -134,25 +131,14 @@ class InputModeManager {
     }
     
     updateModeDisplay() {
-        if (this.modeText) {
-            this.modeText.textContent = this.isBatchMode ? '批量输入模式' : '单链接模式';
-        }
+        // 模式显示元素已删除，模式通过单选框显示
+        console.log(`当前模式: ${this.isBatchMode ? '批量输入模式' : '单链接模式'}`);
     }
     
     updateUrlCount() {
         const urls = this.getCurrentUrls();
-        
-        if (this.countText) {
-            if (urls.length > 1) {
-                this.countText.textContent = `${urls.length} 个链接`;
-                this.countText.style.display = 'inline';
-            } else if (urls.length === 1 && this.isBatchMode) {
-                this.countText.textContent = '1 个链接';
-                this.countText.style.display = 'inline';
-            } else {
-                this.countText.style.display = 'none';
-            }
-        }
+        // 计数显示元素已删除，简化界面
+        console.log(`当前链接数量: ${urls.length}`);
     }
     
     clear() {
@@ -3408,21 +3394,15 @@ class XiaohongshuSidePanel {
         // 主要按钮
         document.getElementById('extractBtn').addEventListener('click', () => this.extractFromUrl());
         document.getElementById('extractCurrentBtn').addEventListener('click', () => this.extractCurrentPage());
-        document.getElementById('clearBtn').addEventListener('click', () => this.clearInput());
-        document.getElementById('pasteBtn').addEventListener('click', () => this.pasteFromClipboard());
-        
-        // 结果操作按钮
-        document.getElementById('copyAllBtn').addEventListener('click', () => this.copyAllResults());
-        document.getElementById('exportBtn').addEventListener('click', () => this.exportResults());
-        document.getElementById('newExtractBtn').addEventListener('click', () => this.newExtract());
-        
-        // 复制按钮
-        document.querySelectorAll('.copy-btn').forEach(btn => {
-            btn.addEventListener('click', (e) => this.copyResult(e.target.dataset.copy));
-        });
+        // 清理和复制操作按钮已删除，简化界面
         
         // 历史记录
         document.getElementById('clearHistoryBtn').addEventListener('click', () => this.clearHistory());
+        
+        // 设置面板
+        document.getElementById('settingsBtn').addEventListener('click', () => this.openSettings());
+        document.getElementById('closeSettingsBtn').addEventListener('click', () => this.closeSettings());
+        document.getElementById('settingsOverlay').addEventListener('click', () => this.closeSettings());
         
         // 设置
         document.getElementById('autoExtract').addEventListener('change', () => this.saveSettings());
@@ -5032,6 +5012,28 @@ class XiaohongshuSidePanel {
     }
 
     /**
+     * 打开设置面板
+     */
+    openSettings() {
+        const settingsPanel = document.getElementById('settingsPanel');
+        if (settingsPanel) {
+            settingsPanel.classList.add('show');
+            document.body.style.overflow = 'hidden';
+        }
+    }
+
+    /**
+     * 关闭设置面板
+     */
+    closeSettings() {
+        const settingsPanel = document.getElementById('settingsPanel');
+        if (settingsPanel) {
+            settingsPanel.classList.remove('show');
+            document.body.style.overflow = '';
+        }
+    }
+
+    /**
      * 更新UI状态
      */
     updateUI() {
@@ -5052,15 +5054,15 @@ class XiaohongshuSidePanel {
     switchMonitorMode(mode) {
         this.isBatchMode = (mode === 'batch');
         const batchContent = document.getElementById('batchContent');
-        const inputSection = document.querySelector('.input-section');
+        const manualContent = document.getElementById('manualContent');
         
         if (this.isBatchMode) {
             batchContent.style.display = 'block';
-            inputSection.style.opacity = '0.5';
+            manualContent.style.display = 'none';
             console.log('切换到批量监控模式');
         } else {
             batchContent.style.display = 'none';
-            inputSection.style.opacity = '1';
+            manualContent.style.display = 'block';
             console.log('切换到手动输入模式');
         }
     }

@@ -14,64 +14,11 @@
                 <span class="logo-icon">📊</span>
                 <h1>小红书数据监控</h1>
             </div>
-            <div class="version">v1.0.0</div>
+            <button id="settingsBtn" class="settings-btn" title="设置">
+                <span class="icon">⚙️</span>
+            </button>
         </div>
 
-        <!-- Input Section -->
-        <div class="card input-section">
-            <h2 class="section-title">
-                <span class="icon">🔗</span>
-                商品链接
-            </h2>
-            <div class="input-group">
-                <!-- 单行输入模式（默认显示）-->
-                <input 
-                    type="text" 
-                    id="productUrl" 
-                    class="url-input" 
-                    placeholder="请输入小红书商品链接，或按Ctrl+Enter切换到多行模式..."
-                    autocomplete="off"
-                >
-                
-                <!-- 多行输入模式（动态显示）-->
-                <textarea 
-                    id="batchUrlInput"
-                    class="batch-url-input" 
-                    style="display: none;"
-                    rows="6"
-                    placeholder="输入多个链接，每行一个：&#10;https://www.xiaohongshu.com/goods/...&#10;https://www.xiaohongshu.com/goods/...&#10;&#10;按Ctrl+Enter切换回单行模式"
-                ></textarea>
-                
-                <!-- 输入状态指示器 -->
-                <div class="input-indicator" id="inputIndicator">
-                    <span class="mode-text" id="modeText">单链接模式</span>
-                    <span class="count-text" id="countText" style="display: none;"></span>
-                </div>
-                
-                <div class="input-actions">
-                    <button id="toggleModeBtn" class="btn btn-secondary" title="切换输入模式">
-                        <span class="icon">🔄</span>
-                    </button>
-                    <button id="pasteBtn" class="btn btn-secondary" title="粘贴">
-                        <span class="icon">📋</span>
-                    </button>
-                    <button id="clearBtn" class="btn btn-secondary" title="清空">
-                        <span class="icon">🗑️</span>
-                    </button>
-                </div>
-            </div>
-            
-            <div class="button-group">
-                <button id="extractBtn" class="btn btn-primary">
-                    <span class="btn-icon">🚀</span>
-                    开始提取
-                </button>
-                <button id="extractCurrentBtn" class="btn btn-outline">
-                    <span class="btn-icon">📄</span>
-                    提取当前页面
-                </button>
-            </div>
-        </div>
 
         <!-- Status Section -->
         <div class="card status-section" id="statusSection">
@@ -97,7 +44,6 @@
                     商品销量
                 </div>
                 <div class="result-value" id="productSales">-</div>
-                <button class="copy-btn" data-copy="product" title="复制">📋</button>
             </div>
 
             <div class="result-item">
@@ -106,7 +52,6 @@
                     店铺销量
                 </div>
                 <div class="result-value" id="storeSales">-</div>
-                <button class="copy-btn" data-copy="store" title="复制">📋</button>
             </div>
 
             <div class="result-item">
@@ -115,110 +60,19 @@
                     提取时间
                 </div>
                 <div class="result-value" id="extractTime">-</div>
-                <button class="copy-btn" data-copy="time" title="复制">📋</button>
             </div>
 
-            <div class="result-actions">
-                <button id="copyAllBtn" class="btn btn-secondary">
-                    <span class="btn-icon">📋</span>
-                    复制全部
-                </button>
-                <button id="exportBtn" class="btn btn-secondary">
-                    <span class="btn-icon">💾</span>
-                    导出JSON
-                </button>
-                <button id="newExtractBtn" class="btn btn-outline">
-                    <span class="btn-icon">🔄</span>
-                    新提取
-                </button>
-            </div>
         </div>
 
-        <!-- Feishu Configuration Section -->
-        <div class="card feishu-config-section">
-            <h2 class="section-title">
-                <span class="icon">🛠️</span>
-                飞书配置
-            </h2>
-            
-            <div class="config-form">
-                <div class="form-group">
-                    <label>App ID:</label>
-                    <input type="text" id="feishuAppId" placeholder="cli_a8f740f3986fd013" />
-                </div>
-                
-                <div class="form-group">
-                    <label>App Secret:</label>
-                    <input type="password" id="feishuAppSecret" placeholder="sS3cLyaHZivPfjBAOSf8belscClgaxBI" />
-                </div>
-                
-                <div class="form-group">
-                    <label>多维表格ID:</label>
-                    <input type="text" id="feishuAppToken" placeholder="GdkRboIpbauK7VsAOtXcchHgnGd" />
-                </div>
-                
-                <div class="form-group">
-                    <label>表格ID:</label>
-                    <input type="text" id="feishuTableId" placeholder="tblwsKN4iC1vcd" />
-                </div>
-                
-                <div class="button-group">
-                    <button id="testConnectionBtn" class="btn btn-secondary">测试连接</button>
-                    <button id="saveConfigBtn" class="btn btn-primary">保存配置</button>
-                </div>
-                
-                <div class="connection-status" id="connectionStatus">
-                    <!-- 连接状态显示 -->
-                </div>
-                
-                <!-- Sprint 3 架构优化 - 数据清理工具 -->
-                <div class="cleanup-tools-section" id="cleanupToolsSection" style="display: none;">
-                    <h3 class="subsection-title">
-                        <span class="icon">🧹</span>
-                        数据清理工具
-                    </h3>
-                    
-                    <div class="cleanup-actions">
-                        <button id="scanDuplicatesBtn" class="btn btn-secondary">
-                            <span class="btn-icon">🔍</span>
-                            扫描重复数据
-                        </button>
-                        
-                        <button id="cleanupDuplicatesBtn" class="btn btn-warning" disabled>
-                            <span class="btn-icon">🗑️</span>
-                            清理重复数据
-                        </button>
-                        
-                        <button id="viewCleanupReportBtn" class="btn btn-outline" disabled>
-                            <span class="btn-icon">📊</span>
-                            查看清理报告
-                        </button>
-                    </div>
-                    
-                    <div class="cleanup-status" id="cleanupStatus" style="display: none;">
-                        <div class="cleanup-progress">
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="cleanupProgressFill"></div>
-                            </div>
-                            <div class="progress-text" id="cleanupProgressText">正在扫描...</div>
-                        </div>
-                    </div>
-                    
-                    <div class="cleanup-results" id="cleanupResults" style="display: none;">
-                        <!-- 清理结果将在这里显示 -->
-                    </div>
-                </div>
-            </div>
-        </div>
 
-        <!-- Batch Monitor Section -->
-        <div class="card batch-monitor-section">
+        <!-- Main Monitor Section -->
+        <div class="card main-monitor-section">
             <h2 class="section-title">
                 <span class="icon">🎯</span>
-                批量监控
+                数据监控
             </h2>
             
-            <div class="batch-monitor-form">
+            <div class="monitor-form">
                 <!-- 模式切换 -->
                 <div class="mode-switch">
                     <label class="switch-option">
@@ -229,6 +83,40 @@
                         <input type="radio" name="monitorMode" value="batch">
                         <span>批量监控</span>
                     </label>
+                </div>
+
+                <!-- 手动输入模式内容 -->
+                <div class="manual-content" id="manualContent">
+                    <div class="input-group">
+                        <!-- 单行输入模式（默认显示）-->
+                        <input 
+                            type="text" 
+                            id="productUrl" 
+                            class="url-input" 
+                            placeholder="请输入小红书商品链接，或按Ctrl+Enter切换到多行模式..."
+                            autocomplete="off"
+                        >
+                        
+                        <!-- 多行输入模式（动态显示）-->
+                        <textarea 
+                            id="batchUrlInput"
+                            class="batch-url-input" 
+                            style="display: none;"
+                            rows="6"
+                            placeholder="输入多个链接，每行一个：&#10;https://www.xiaohongshu.com/goods/...&#10;https://www.xiaohongshu.com/goods/...&#10;&#10;按Ctrl+Enter切换回单行模式"
+                        ></textarea>
+                    </div>
+                    
+                    <div class="button-group">
+                        <button id="extractBtn" class="btn btn-primary">
+                            <span class="btn-icon">🚀</span>
+                            开始提取
+                        </button>
+                        <button id="extractCurrentBtn" class="btn btn-outline">
+                            <span class="btn-icon">📄</span>
+                            提取当前页面
+                        </button>
+                    </div>
                 </div>
 
                 <!-- 批量监控内容 -->
@@ -352,39 +240,120 @@
             </div>
         </div>
 
-        <!-- Settings Section -->
-        <div class="card settings-section">
-            <h2 class="section-title">
-                <span class="icon">⚙️</span>
-                设置选项
-            </h2>
-            
-            <div class="setting-item">
-                <label class="setting-label">
-                    <input type="checkbox" id="autoExtract" class="setting-checkbox">
-                    <span class="checkmark"></span>
-                    自动提取当前页面
-                </label>
-            </div>
 
-            <div class="setting-item">
-                <label class="setting-label">
-                    <input type="checkbox" id="soundNotification" class="setting-checkbox">
-                    <span class="checkmark"></span>
-                    提取完成声音提示
-                </label>
-            </div>
-        </div>
+    </div>
 
-        <!-- Footer -->
-        <div class="footer">
-            <div class="footer-links">
-                <a href="#" id="helpBtn">帮助文档</a>
-                <span class="divider">|</span>
-                <a href="#" id="feedbackBtn">意见反馈</a>
+    <!-- Settings Panel -->
+    <div class="settings-panel" id="settingsPanel">
+        <div class="settings-overlay" id="settingsOverlay"></div>
+        <div class="settings-content">
+            <div class="settings-header">
+                <h2>⚙️ 设置</h2>
+                <button id="closeSettingsBtn" class="close-btn">✖️</button>
             </div>
-            <div class="footer-info">
-                <span>🎯 仅供学习研究使用</span>
+            <div class="settings-body">
+                <!-- 飞书集成配置 -->
+                <div class="settings-group">
+                    <h3 class="group-title">🛠️ 飞书集成</h3>
+                    <div class="config-form">
+                        <div class="form-group">
+                            <label>App ID:</label>
+                            <input type="text" id="feishuAppId" placeholder="cli_a8f740f3986fd013" />
+                        </div>
+                        
+                        <div class="form-group">
+                            <label>App Secret:</label>
+                            <input type="password" id="feishuAppSecret" placeholder="sS3cLyaHZivPfjBAOSf8belscClgaxBI" />
+                        </div>
+                        
+                        <div class="form-group">
+                            <label>多维表格ID:</label>
+                            <input type="text" id="feishuAppToken" placeholder="GdkRboIpbauK7VsAOtXcchHgnGd" />
+                        </div>
+                        
+                        <div class="form-group">
+                            <label>表格ID:</label>
+                            <input type="text" id="feishuTableId" placeholder="tblwsKN4iC1vcd" />
+                        </div>
+                        
+                        <div class="button-group">
+                            <button id="testConnectionBtn" class="btn btn-secondary">测试连接</button>
+                            <button id="saveConfigBtn" class="btn btn-primary">保存配置</button>
+                        </div>
+                        
+                        <div class="connection-status" id="connectionStatus">
+                            <!-- 连接状态显示 -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 数据清理工具 -->
+                <div class="settings-group">
+                    <h3 class="group-title">🧹 数据清理</h3>
+                    <div class="cleanup-tools-section" id="cleanupToolsSection">
+                        <div class="cleanup-actions">
+                            <button id="scanDuplicatesBtn" class="btn btn-secondary">
+                                <span class="btn-icon">🔍</span>
+                                扫描重复数据
+                            </button>
+                            
+                            <button id="cleanupDuplicatesBtn" class="btn btn-warning" disabled>
+                                <span class="btn-icon">🗑️</span>
+                                清理重复数据
+                            </button>
+                            
+                            <button id="viewCleanupReportBtn" class="btn btn-outline" disabled>
+                                <span class="btn-icon">📊</span>
+                                查看清理报告
+                            </button>
+                        </div>
+                        
+                        <div class="cleanup-status" id="cleanupStatus" style="display: none;">
+                            <div class="cleanup-progress">
+                                <div class="progress-bar">
+                                    <div class="progress-fill" id="cleanupProgressFill"></div>
+                                </div>
+                                <div class="progress-text" id="cleanupProgressText">正在扫描...</div>
+                            </div>
+                        </div>
+                        
+                        <div class="cleanup-results" id="cleanupResults" style="display: none;">
+                            <!-- 清理结果将在这里显示 -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 应用设置 -->
+                <div class="settings-group">
+                    <h3 class="group-title">🔧 应用设置</h3>
+                    <div class="setting-item">
+                        <label class="setting-label">
+                            <input type="checkbox" id="autoExtract" class="setting-checkbox">
+                            <span class="checkmark"></span>
+                            自动提取当前页面
+                        </label>
+                    </div>
+
+                    <div class="setting-item">
+                        <label class="setting-label">
+                            <input type="checkbox" id="soundNotification" class="setting-checkbox">
+                            <span class="checkmark"></span>
+                            提取完成声音提示
+                        </label>
+                    </div>
+                </div>
+
+                <!-- 帮助支持 -->
+                <div class="settings-group">
+                    <h3 class="group-title">💡 帮助支持</h3>
+                    <div class="help-links">
+                        <a href="#" id="helpBtn" class="help-link">📚 帮助文档</a>
+                        <a href="#" id="feedbackBtn" class="help-link">💬 意见反馈</a>
+                    </div>
+                    <div class="app-info">
+                        <span>🎯 仅供学习研究使用</span>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
