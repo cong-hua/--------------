@@ -24,14 +24,34 @@
                 商品链接
             </h2>
             <div class="input-group">
+                <!-- 单行输入模式（默认显示）-->
                 <input 
                     type="text" 
                     id="productUrl" 
                     class="url-input" 
-                    placeholder="请输入小红书商品链接..."
+                    placeholder="请输入小红书商品链接，或按Ctrl+Enter切换到多行模式..."
                     autocomplete="off"
                 >
+                
+                <!-- 多行输入模式（动态显示）-->
+                <textarea 
+                    id="batchUrlInput"
+                    class="batch-url-input" 
+                    style="display: none;"
+                    rows="6"
+                    placeholder="输入多个链接，每行一个：&#10;https://www.xiaohongshu.com/goods/...&#10;https://www.xiaohongshu.com/goods/...&#10;&#10;按Ctrl+Enter切换回单行模式"
+                ></textarea>
+                
+                <!-- 输入状态指示器 -->
+                <div class="input-indicator" id="inputIndicator">
+                    <span class="mode-text" id="modeText">单链接模式</span>
+                    <span class="count-text" id="countText" style="display: none;"></span>
+                </div>
+                
                 <div class="input-actions">
+                    <button id="toggleModeBtn" class="btn btn-secondary" title="切换输入模式">
+                        <span class="icon">🔄</span>
+                    </button>
                     <button id="pasteBtn" class="btn btn-secondary" title="粘贴">
                         <span class="icon">📋</span>
                     </button>

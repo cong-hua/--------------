@@ -182,6 +182,59 @@ body {
     color: var(--text-muted);
 }
 
+/* 多行输入样式 */
+.batch-url-input {
+    width: 100%;
+    padding: var(--spacing-md) var(--spacing-lg);
+    padding-right: 80px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--border-radius);
+    font-size: var(--font-size-md);
+    font-family: inherit;
+    resize: vertical;
+    min-height: 120px;
+    line-height: 1.4;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.batch-url-input:focus {
+    outline: none;
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 3px rgba(255, 107, 157, 0.1);
+}
+
+.batch-url-input::placeholder {
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+
+/* 输入状态指示器 */
+.input-indicator {
+    position: absolute;
+    bottom: -20px;
+    left: 0;
+    right: 80px;
+    font-size: var(--font-size-sm);
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.mode-text {
+    font-weight: 500;
+}
+
+.count-text {
+    font-weight: normal;
+}
+
+/* 当显示多行模式时，调整input-actions的位置 */
+.input-group.batch-mode .input-actions {
+    top: 12px;
+    transform: none;
+}
+
 .input-actions {
     position: absolute;
     right: 4px;

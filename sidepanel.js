@@ -23,6 +23,581 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 /**
+ * 输入模式管理器 - 处理单行和多行输入模式的切换
+ */
+class InputModeManager {
+    constructor() {
+        this.isBatchMode = false;
+        this.singleInput = document.getElementById('productUrl');
+        this.batchInput = document.getElementById('batchUrlInput');
+        this.indicator = document.getElementById('inputIndicator');
+        this.modeText = document.getElementById('modeText');
+        this.countText = document.getElementById('countText');
+        this.toggleBtn = document.getElementById('toggleModeBtn');
+        this.inputGroup = this.singleInput.closest('.input-group');
+        
+        this.initEventListeners();
+    }
+    
+    initEventListeners() {
+        // 模式切换按钮
+        this.toggleBtn?.addEventListener('click', () => this.toggleMode());
+        
+        // Ctrl+Enter快捷键切换模式
+        this.singleInput?.addEventListener('keydown', (e) => {
+            if (e.ctrlKey && e.key === 'Enter') {
+                e.preventDefault();
+                this.switchToBatchMode(this.singleInput.value);
+            }
+        });
+        
+        this.batchInput?.addEventListener('keydown', (e) => {
+            if (e.ctrlKey && e.key === 'Enter') {
+                e.preventDefault();
+                this.switchToSingleMode();
+            }
+        });
+        
+        // 自动检测换行符
+        this.singleInput?.addEventListener('paste', (e) => {
+            setTimeout(() => {
+                const text = this.singleInput.value;
+                if (text.includes('\n')) {
+                    this.switchToBatchMode(text);
+                }
+            }, 10);
+        });
+        
+        // 实时更新URL计数
+        this.batchInput?.addEventListener('input', () => this.updateUrlCount());
+        this.singleInput?.addEventListener('input', () => this.updateUrlCount());
+    }
+    
+    switchToBatchMode(initialText = '') {
+        if (this.isBatchMode) return;
+        
+        this.isBatchMode = true;
+        this.singleInput.style.display = 'none';
+        this.batchInput.style.display = 'block';
+        this.inputGroup.classList.add('batch-mode');
+        
+        if (initialText) {
+            this.batchInput.value = initialText.replace(/\n+/g, '\n').trim();
+        }
+        
+        this.batchInput.focus();
+        this.updateModeDisplay();
+        this.updateUrlCount();
+        
+        console.log('切换到多行输入模式');
+    }
+    
+    switchToSingleMode() {
+        if (!this.isBatchMode) return;
+        
+        const urls = this.getCurrentUrls();
+        this.isBatchMode = false;
+        this.batchInput.style.display = 'none';
+        this.singleInput.style.display = 'block';
+        this.inputGroup.classList.remove('batch-mode');
+        
+        // 如果有多个URL，只取第一个
+        if (urls.length > 0) {
+            this.singleInput.value = urls[0];
+        }
+        
+        this.singleInput.focus();
+        this.updateModeDisplay();
+        this.updateUrlCount();
+        
+        console.log('切换到单行输入模式');
+    }
+    
+    toggleMode() {
+        if (this.isBatchMode) {
+            this.switchToSingleMode();
+        } else {
+            const text = this.singleInput.value;
+            this.switchToBatchMode(text);
+        }
+    }
+    
+    getCurrentUrls() {
+        if (this.isBatchMode) {
+            return this.batchInput.value.split('\n')
+                .map(url => url.trim())
+                .filter(url => url.length > 0);
+        } else {
+            const url = this.singleInput.value.trim();
+            return url ? [url] : [];
+        }
+    }
+    
+    updateModeDisplay() {
+        if (this.modeText) {
+            this.modeText.textContent = this.isBatchMode ? '批量输入模式' : '单链接模式';
+        }
+    }
+    
+    updateUrlCount() {
+        const urls = this.getCurrentUrls();
+        
+        if (this.countText) {
+            if (urls.length > 1) {
+                this.countText.textContent = `${urls.length} 个链接`;
+                this.countText.style.display = 'inline';
+            } else if (urls.length === 1 && this.isBatchMode) {
+                this.countText.textContent = '1 个链接';
+                this.countText.style.display = 'inline';
+            } else {
+                this.countText.style.display = 'none';
+            }
+        }
+    }
+    
+    clear() {
+        this.singleInput.value = '';
+        this.batchInput.value = '';
+        this.updateUrlCount();
+    }
+    
+    setValue(text) {
+        if (text.includes('\n')) {
+            this.switchToBatchMode(text);
+        } else {
+            if (this.isBatchMode) {
+                this.switchToSingleMode();
+            }
+            this.singleInput.value = text;
+        }
+        this.updateUrlCount();
+    }
+}
+
+/**
+ * 批量输入适配器 - 将URL数组转换为现有批量监控格式
+ */
+class BatchInputAdapter {
+    static convertUrlsToProducts(urls) {
+        return urls.map((url, index) => ({
+            productId: null, // 待提取后获取真实ID
+            productName: `批量输入商品 ${index + 1}`,
+            productUrl: url,
+            recordId: null,
+            isFromBatchInput: true, // 标识来源
+            tempIndex: index // 临时索引，用于跟踪
+        }));
+    }
+    
+    static adaptResultsForDisplay(batchResults) {
+        return {
+            ...batchResults,
+            source: 'batch_input',
+            inputMethod: 'manual_batch'
+        };
+    }
+    
+    /**
+     * 从小红书商品URL中提取商品ID
+     */
+    static extractProductIdFromUrl(url) {
+        if (!url) {
+            console.warn('⚠️ extractProductIdFromUrl: URL为空');
+            return null;
+        }
+        
+        console.log('🔍 extractProductIdFromUrl: 开始处理URL:', url.substring(0, 100) + '...');
+        
+        // 小红书商品ID正则：24位十六进制字符（支持大小写）
+        const match = url.match(/goods-detail\/([a-f0-9A-F]{24})/);
+        if (match) {
+            const productId = match[1];
+            console.log(`✅ extractProductIdFromUrl: 成功提取商品ID: ${productId}`);
+            return productId;
+        }
+        
+        console.warn(`⚠️ extractProductIdFromUrl: 正则匹配失败，URL: ${url.substring(0, 100)}...`);
+        return null;
+    }
+
+    /**
+     * 验证商品ID格式
+     */
+    static isValidProductId(productId) {
+        // 小红书商品ID格式：24位十六进制字符
+        return /^[a-f0-9]{24}$/.test(productId);
+    }
+    
+    /**
+     * 生成错误汇总信息
+     */
+    static generateErrorSummary(validationResults, batchResults) {
+        const summary = {
+            totalItems: batchResults.length,
+            extractionFailures: batchResults.filter(r => !r.success).length,
+            validationFailures: validationResults.filter(v => !v.valid).length,
+            detailedErrors: []
+        };
+        
+        // 收集详细错误信息
+        validationResults.forEach(result => {
+            if (!result.valid) {
+                summary.detailedErrors.push(`商品${result.index}: ${result.errors.join(', ')}`);
+            }
+        });
+        
+        return summary;
+    }
+    
+    /**
+     * 智能创建/更新处理器 - 根据真实商品ID决定创建还是更新
+     */
+    static async processExtractedResults(batchResults, feishuAPI, feishuConfig) {
+        const { appId, appSecret, appToken, tableId } = feishuConfig;
+        
+        console.log('🔍 开始智能创建/更新处理...', {
+            总提取结果数: batchResults.length,
+            成功结果数: batchResults.filter(r => r.success).length
+        });
+        console.log('🔍 批量结果原始数据示例:', batchResults.slice(0, 2));
+        
+        // 🔧 处理环境诊断
+        console.log('🔧 处理环境诊断:', {
+            飞书配置: !!feishuConfig,
+            配置字段: feishuConfig ? Object.keys(feishuConfig) : [],
+            批量结果数量: batchResults.length,
+            成功提取数量: batchResults.filter(r => r.success).length,
+            样本URL: batchResults[0]?.url?.substring(0, 100) + '...'
+        });
+        
+        // 🔧 URL来源诊断
+        console.log('🔧 URL来源诊断:', {
+            样本结果: {
+                hasRootUrl: !!batchResults[0]?.url,
+                hasDataUrl: !!batchResults[0]?.data?.url,
+                rootUrlValue: batchResults[0]?.url || 'undefined',
+                dataUrlValue: batchResults[0]?.data?.url?.substring(0, 50) + '...' || 'undefined'
+            }
+        });
+        
+        // 🔧 新增：数据结构标准化处理
+        console.log('🔄 开始数据结构标准化...');
+        const normalizedResults = batchResults.map((result, index) => {
+            if (!result.success) {
+                return result; // 失败的结果不处理
+            }
+            
+            // 检查数据位置并标准化
+            let normalizedData = {};
+            
+            // 情况1：数据在result.data中且不为空（标准格式）
+            if (result.data && Object.keys(result.data).length > 0) {
+                normalizedData = { ...result.data };
+                console.log(`✅ 结果${index + 1}: 数据已在标准data字段中`);
+            } 
+            // 情况2：数据散布在result根级别（当前问题情况）
+            else {
+                normalizedData = {
+                    productSales: result.productSales,
+                    storeSales: result.storeSales,
+                    productName: result.productName,
+                    timestamp: result.timestamp
+                };
+                console.log(`🔄 结果${index + 1}: 数据从根级别迁移到data字段`);
+            }
+            
+            // 从URL提取商品ID
+            if (!normalizedData.productId) {
+                // 修正：从正确位置获取URL
+                const urlToCheck = result.url || result.data?.url || normalizedData.url;
+                console.log(`🔍 结果${index + 1}: 检查URL来源`, {
+                    resultUrl: !!result.url,
+                    dataUrl: !!result.data?.url, 
+                    normalizedUrl: !!normalizedData.url,
+                    actualUrl: urlToCheck?.substring(0, 100) + '...'
+                });
+                
+                if (urlToCheck) {
+                    console.log(`🔍 结果${index + 1}: 开始从URL提取商品ID`);
+                    const extractedId = this.extractProductIdFromUrl(urlToCheck);
+                    if (extractedId) {
+                        normalizedData.productId = extractedId;
+                        console.log(`✅ 结果${index + 1}: 从URL提取商品ID: ${extractedId}`);
+                    }
+                } else {
+                    console.warn(`⚠️ 结果${index + 1}: 所有URL来源都为空`);
+                }
+            }
+            
+            // 返回标准化后的结果
+            return {
+                ...result,
+                data: normalizedData
+            };
+        });
+        
+        console.log('✅ 数据结构标准化完成');
+        
+        // 继续使用标准化后的数据
+        batchResults = normalizedResults;
+        
+        // 标准化后的详细分析
+        console.log('🔍 标准化后数据分析:', batchResults.map((r, index) => ({
+            索引: index,
+            成功状态: r.success,
+            有数据: !!r.data,
+            数据键: r.data ? Object.keys(r.data) : '无',
+            商品ID: r.data ? r.data.productId : '无',
+            商品销量: r.data ? r.data.productSales : '无',
+            完整数据: r.data
+        })));
+        
+        // 🔍 开始数据验证
+        console.log('🔍 开始数据验证...');
+        const validationResults = normalizedResults.map((result, index) => {
+            const validation = {
+                index: index + 1,
+                valid: true,
+                errors: []
+            };
+            
+            if (!result.success) {
+                validation.valid = false;
+                validation.errors.push('数据提取失败');
+                return validation;
+            }
+            
+            if (!result.data) {
+                validation.valid = false;
+                validation.errors.push('缺少数据对象');
+                return validation;
+            }
+            
+            // 检查商品ID
+            if (!result.data.productId) {
+                validation.valid = false;
+                validation.errors.push('缺少商品ID');
+            } else if (!this.isValidProductId(result.data.productId)) {
+                validation.valid = false;
+                validation.errors.push(`商品ID格式无效: ${result.data.productId}`);
+            }
+            
+            // 检查销量数据
+            if (!result.data.productSales && result.data.productSales !== 0) {
+                validation.errors.push('缺少商品销量数据');
+            }
+            
+            if (!result.data.storeSales && result.data.storeSales !== 0) {
+                validation.errors.push('缺少店铺销量数据');
+            }
+            
+            if (validation.errors.length > 0) {
+                validation.valid = false;
+            }
+            
+            return validation;
+        });
+
+        // 输出验证结果
+        const validCount = validationResults.filter(v => v.valid).length;
+        const invalidResults = validationResults.filter(v => !v.valid);
+
+        console.log(`📊 数据验证完成: ${validCount}/${validationResults.length} 通过`);
+
+        if (invalidResults.length > 0) {
+            console.warn('⚠️ 数据验证失败的项目:');
+            invalidResults.forEach(result => {
+                console.warn(`  - 结果${result.index}: ${result.errors.join(', ')}`);
+            });
+        }
+        
+        // 1. 获取所有成功提取的商品数据 - 🔧 修改：基于验证结果过滤
+        const successResults = batchResults.filter(result => {
+            if (!result.success || !result.data) {
+                console.log(`⚠️ 过滤掉无效结果:`, { success: result.success, hasData: !!result.data });
+                return false;
+            }
+            
+            // 尝试多种可能的商品ID字段名
+            const productId = result.data.productId || 
+                             result.data.id || 
+                             result.data.product_id || 
+                             result.data.productNumber;
+            
+            if (!productId) {
+                console.log(`⚠️ 过滤掉无商品ID的结果:`, result.data);
+                return false;
+            }
+            
+            console.log(`✅ 有效商品数据:`, { productId, data: result.data });
+            return true;
+        });
+        
+        if (successResults.length === 0) {
+            console.log('⚠️ 没有成功提取的商品数据');
+            return { created: 0, updated: 0, failed: 0, errors: ['没有有效的商品数据'] };
+        }
+        
+        console.log('📊 成功提取的商品:', successResults.map(r => ({
+            商品ID: r.data.productId || r.data.id || r.data.product_id,
+            商品销量: r.data.productSales,
+            店铺销量: r.data.storeSales
+        })));
+        
+        // 2. 获取飞书表格中的现有记录
+        const existingRecords = await feishuAPI.getProductList(appId, appSecret, appToken, tableId);
+        const existingProductIds = new Set(
+            existingRecords.products?.map(p => p.productId).filter(id => id) || []
+        );
+        
+        console.log('📋 现有商品ID:', Array.from(existingProductIds));
+        
+        // 3. 分类处理：新商品 vs 已存在商品
+        const toCreate = [];
+        const toUpdate = [];
+        
+        successResults.forEach(result => {
+            // 🔧 修改：使用灵活的ID获取方式
+            const productId = result.data.productId || 
+                             result.data.id || 
+                             result.data.product_id || 
+                             result.data.productNumber;
+                             
+            if (existingProductIds.has(productId)) {
+                // 已存在，准备更新
+                const existingRecord = existingRecords.products.find(p => p.productId === productId);
+                toUpdate.push({
+                    recordId: existingRecord.recordId,
+                    productId: productId,
+                    data: result.data,
+                    product: result.product
+                });
+                console.log(`🔄 商品 ${productId} 已存在，准备更新`);
+            } else {
+                // 新商品，准备创建
+                toCreate.push({
+                    productId: productId,
+                    data: result.data,
+                    product: result.product
+                });
+                console.log(`✨ 商品 ${productId} 不存在，准备创建`);
+            }
+        });
+        
+        console.log(`📦 分类结果: 创建 ${toCreate.length} 个，更新 ${toUpdate.length} 个`);
+        
+        // 4. 执行创建操作
+        let createdCount = 0;
+        let updatedCount = 0;
+        let failedCount = 0;
+        const errors = [];
+        
+        if (toCreate.length > 0) {
+            try {
+                const createResult = await this.createNewRecords(toCreate, feishuAPI, feishuConfig);
+                createdCount = createResult.success;
+                failedCount += createResult.failed;
+                errors.push(...createResult.errors);
+                console.log(`✅ 创建完成: 成功 ${createResult.success}，失败 ${createResult.failed}`);
+            } catch (error) {
+                console.error('❌ 创建新记录失败:', error);
+                failedCount += toCreate.length;
+                errors.push(`创建失败: ${error.message}`);
+            }
+        }
+        
+        // 5. 执行更新操作
+        if (toUpdate.length > 0) {
+            try {
+                const updateResult = await this.updateExistingRecords(toUpdate, feishuAPI, feishuConfig);
+                updatedCount = updateResult.success;
+                failedCount += updateResult.failed;
+                errors.push(...updateResult.errors);
+                console.log(`✅ 更新完成: 成功 ${updateResult.success}，失败 ${updateResult.failed}`);
+            } catch (error) {
+                console.error('❌ 更新现有记录失败:', error);
+                failedCount += toUpdate.length;
+                errors.push(`更新失败: ${error.message}`);
+            }
+        }
+        
+        const finalResult = {
+            created: createdCount,
+            updated: updatedCount,
+            failed: failedCount,
+            errors: errors,
+            total: successResults.length
+        };
+        
+        console.log('🎉 智能创建/更新完成:', finalResult);
+        return finalResult;
+    }
+    
+    /**
+     * 创建新记录
+     */
+    static async createNewRecords(toCreate, feishuAPI, feishuConfig) {
+        const { appId, appSecret, appToken, tableId } = feishuConfig;
+        
+        // 转换为飞书记录格式
+        const records = toCreate.map(item => {
+            const data = item.data;
+            return {
+                '商品ID': data.productId || '',
+                '商品名称': data.productName || '未知商品',
+                '商品链接': item.product.productUrl || '',
+                '商品销量': data.productSales || '',
+                '店铺销量': data.storeSales || '',
+                '采集时间': new Date().toLocaleString('zh-CN')
+            };
+        });
+        
+        console.log('📝 准备创建的记录:', records.slice(0, 2));
+        
+        // 使用飞书API创建记录
+        const results = await feishuAPI.createRecords(
+            appId, appSecret, appToken, tableId, 
+            records,
+            (progress) => {
+                console.log(`📊 创建进度: ${progress.current}/${progress.total}`);
+            }
+        );
+        
+        return results;
+    }
+    
+    /**
+     * 更新现有记录
+     */
+    static async updateExistingRecords(toUpdate, feishuAPI, feishuConfig) {
+        const { appId, appSecret, appToken, tableId } = feishuConfig;
+        
+        // 使用现有的时间序列更新逻辑
+        const mockResults = toUpdate.map(item => ({
+            success: true,
+            product: {
+                productId: item.productId,
+                productUrl: item.product.productUrl
+            },
+            data: item.data
+        }));
+        
+        console.log('📝 准备更新的商品:', mockResults.slice(0, 2));
+        
+        // 调用现有的批量更新时间序列数据方法
+        const updateResult = await feishuAPI.batchUpdateTimeSeriesData(
+            appId, appSecret, appToken, tableId, mockResults
+        );
+        
+        return {
+            success: updateResult.finalResult?.totalSuccess || 0,
+            failed: updateResult.finalResult?.totalFailed || 0,
+            errors: updateResult.errors || []
+        };
+    }
+}
+
+/**
  * 飞书API封装类
  */
 class FeishuAPI {
@@ -2015,6 +2590,9 @@ class XiaohongshuSidePanel {
         this.batchResults = [];
         this.batchPaused = false;
         
+        // 输入模式管理器
+        this.inputModeManager = null;
+        
         this.init();
     }
 
@@ -2025,6 +2603,10 @@ class XiaohongshuSidePanel {
         await this.loadSettings();
         await this.loadHistory();
         await this.loadFeishuConfig();
+        
+        // 初始化输入模式管理器
+        this.inputModeManager = new InputModeManager();
+        
         this.bindEvents();
         this.updateUI();
         
@@ -2125,30 +2707,63 @@ class XiaohongshuSidePanel {
     }
 
     /**
-     * 验证URL是否为小红书商品链接
+     * 验证URL是否为小红书商品链接 - 支持单个和批量验证
      */
     validateUrl() {
-        const urlInput = document.getElementById('productUrl');
         const extractBtn = document.getElementById('extractBtn');
-        const url = urlInput.value.trim();
         
-        if (url === '') {
+        if (!this.inputModeManager) {
+            // 兜底处理：使用原有逻辑
+            const urlInput = document.getElementById('productUrl');
+            const url = urlInput.value.trim();
+            
+            if (url === '') {
+                extractBtn.disabled = true;
+                urlInput.classList.remove('valid', 'invalid');
+                return false;
+            }
+            
+            const isValid = this.isXiaohongshuUrl(url);
+            extractBtn.disabled = !isValid;
+            urlInput.classList.toggle('valid', isValid);
+            urlInput.classList.toggle('invalid', !isValid);
+            return isValid;
+        }
+        
+        // 使用输入模式管理器获取所有URL
+        const urls = this.inputModeManager.getCurrentUrls();
+        const currentInput = this.inputModeManager.isBatchMode 
+            ? this.inputModeManager.batchInput 
+            : this.inputModeManager.singleInput;
+        
+        if (urls.length === 0) {
             extractBtn.disabled = true;
-            urlInput.classList.remove('valid', 'invalid');
+            currentInput.classList.remove('valid', 'invalid');
             return false;
         }
         
-        if (this.isXiaohongshuUrl(url)) {
-            extractBtn.disabled = false;
-            urlInput.classList.add('valid');
-            urlInput.classList.remove('invalid');
-            return true;
+        // 验证所有URL
+        const validUrls = urls.filter(url => this.isXiaohongshuUrl(url));
+        const allValid = validUrls.length === urls.length;
+        const hasValid = validUrls.length > 0;
+        
+        // 更新按钮状态
+        extractBtn.disabled = !hasValid;
+        
+        // 更新输入框样式
+        currentInput.classList.remove('valid', 'invalid');
+        if (hasValid) {
+            if (allValid) {
+                currentInput.classList.add('valid');
+            } else {
+                // 部分有效时，不添加任何样式，让用户自己判断
+                currentInput.style.borderColor = '#ffa500'; // 橙色表示部分有效
+            }
         } else {
-            extractBtn.disabled = true;
-            urlInput.classList.add('invalid');
-            urlInput.classList.remove('valid');
-            return false;
+            currentInput.classList.add('invalid');
         }
+        
+        return hasValid;
     }
 
     /**
@@ -2161,22 +2776,42 @@ class XiaohongshuSidePanel {
     }
 
     /**
-     * 从输入的URL提取数据
+     * 从输入的URL提取数据 - 支持单个和批量处理
      */
     async extractFromUrl() {
-        const urlInput = document.getElementById('productUrl');
-        const url = urlInput.value.trim();
+        // 使用输入模式管理器获取所有URL
+        const urls = this.inputModeManager.getCurrentUrls();
         
-        if (!this.validateUrl()) {
-            this.showToast('请输入有效的小红书商品链接', 'error');
+        if (urls.length === 0) {
+            this.showToast('请输入商品链接', 'warning');
             return;
         }
         
-        if (this.isExtracting) {
+        // 验证所有链接
+        const invalidUrls = urls.filter(url => !this.isXiaohongshuUrl(url));
+        if (invalidUrls.length > 0) {
+            this.showToast(`发现${invalidUrls.length}个无效链接，请检查后重试`, 'warning');
+            return;
+        }
+        
+        if (this.isExtracting || this.isBatchMonitoring) {
             this.showToast('正在提取中，请等待...', 'warning');
             return;
         }
         
+        if (urls.length === 1) {
+            // 单链接处理：使用原有逻辑
+            await this.processSingleUrl(urls[0]);
+        } else {
+            // 多链接处理：使用批量监控架构
+            await this.processBatchUrls(urls);
+        }
+    }
+    
+    /**
+     * 处理单个URL - 原有的单链接提取逻辑
+     */
+    async processSingleUrl(url) {
         try {
             this.setExtracting(true);
             this.updateStatus('loading', '正在打开商品页面...', 20);
@@ -2199,6 +2834,157 @@ class XiaohongshuSidePanel {
             this.updateStatus('error', `提取失败: ${error.message}`, 0);
             this.showToast('数据提取失败，请重试', 'error');
             this.setExtracting(false);
+        }
+    }
+    
+    /**
+     * 处理批量URL - 使用智能创建/更新策略
+     */
+    async processBatchUrls(urls) {
+        console.log(`🚀 开始批量提取 ${urls.length} 个商品链接`);
+        
+        // 转换为批量处理所需的数据格式（不生成假ID）
+        this.selectedProducts = BatchInputAdapter.convertUrlsToProducts(urls);
+        
+        // 设置批量监控状态
+        this.isBatchMonitoring = true;
+        this.batchResults = [];
+        this.batchPaused = false;
+        this.currentBatchIndex = 0;
+        
+        // 显示批量处理进度界面
+        this.showBatchProgress();
+        
+        // 🔧 性能计时开始
+        const performanceTiming = {
+            startTime: Date.now(),
+            extractionStart: null,
+            extractionEnd: null,
+            saveStart: null,
+            saveEnd: null
+        };
+        console.log('⏱️ 批量输入性能计时开始');
+        
+        try {
+            // 1. 数据提取阶段：复用现有的并发处理逻辑（不自动调用completeBatchMonitor）
+            console.log('📊 第一阶段：数据提取...');
+            performanceTiming.extractionStart = Date.now();
+            await this.processBatchMonitorConcurrent(true); // 🔧 传入批量输入标志
+            performanceTiming.extractionEnd = Date.now();
+            console.log(`⏱️ 数据提取阶段耗时: ${performanceTiming.extractionEnd - performanceTiming.extractionStart}ms`);
+            
+            // 2. 智能保存阶段：根据真实商品ID决定创建还是更新
+            console.log('📊 第二阶段：智能保存...');
+            performanceTiming.saveStart = Date.now();
+            
+            // 检查飞书配置
+            if (!this.feishuConfig || !this.feishuConfig.appId) {
+                console.log('⚠️ 飞书配置未设置，跳过保存到表格');
+                // 🔧 修改：设置标记，避免在completeBatchMonitor中重复处理
+                this.batchInputSaveResult = { created: 0, updated: 0, failed: 0, errors: ['未配置飞书'] };
+                this.showToast('✅ 数据提取成功，但未配置飞书同步功能', 'warning');
+                
+                // 延迟显示配置提示
+                setTimeout(() => {
+                    this.showToast('💡 要保存到飞书表格，请在设置中配置飞书信息', 'info');
+                }, 3500);
+                
+                await this.completeBatchMonitor();
+                return;
+            }
+            
+            // 使用智能创建/更新处理器
+            const saveResult = await BatchInputAdapter.processExtractedResults(
+                this.batchResults,
+                this.feishuAPI,
+                this.feishuConfig
+            );
+            
+            performanceTiming.saveEnd = Date.now();
+            console.log(`⏱️ 智能保存阶段耗时: ${performanceTiming.saveEnd - performanceTiming.saveStart}ms`);
+            console.log('💾 智能保存结果:', saveResult);
+            
+            // 更新进度显示
+            const currentProduct = document.getElementById('currentProduct');
+            if (currentProduct) {
+                currentProduct.innerHTML = `📊 保存完成：创建 ${saveResult.created} 个，更新 ${saveResult.updated} 个，失败 ${saveResult.failed} 个`;
+            }
+            
+            // 存储保存结果用于结果展示
+            this.batchInputSaveResult = saveResult;
+            
+            // 显示详细的保存结果提示
+            const totalProcessed = saveResult.created + saveResult.updated + saveResult.failed;
+            
+            if (saveResult.failed > 0) {
+                // 有失败的情况 - 提供详细信息和建议
+                const failureReasons = saveResult.errors?.length > 0 
+                    ? ` 主要原因: ${saveResult.errors.slice(0, 2).join(', ')}`
+                    : '';
+                
+                this.showToast(`批量处理完成！✅ 成功 ${saveResult.created + saveResult.updated}/${totalProcessed} 个 (创建${saveResult.created}个, 更新${saveResult.updated}个), ❌ 失败 ${saveResult.failed} 个${failureReasons}`, 'warning');
+                
+                // 如果有具体错误信息，延迟显示详细建议
+                if (saveResult.errors?.length > 0) {
+                    setTimeout(() => {
+                        const suggestions = this.generateFailureSuggestions(saveResult.errors);
+                        if (suggestions) {
+                            this.showToast(`💡 建议: ${suggestions}`, 'info');
+                        }
+                    }, 3500);
+                }
+            } else if (totalProcessed > 0) {
+                // 完全成功的情况
+                const successDetails = [];
+                if (saveResult.created > 0) successDetails.push(`新建 ${saveResult.created} 个`);
+                if (saveResult.updated > 0) successDetails.push(`更新 ${saveResult.updated} 个`);
+                
+                this.showToast(`🎉 批量处理完全成功！${successDetails.join(', ')} 商品数据已同步到飞书`, 'success');
+            } else {
+                // 没有数据被处理的情况
+                this.showToast('⚠️ 没有有效数据被处理，请检查输入的商品链接是否正确', 'warning');
+            }
+            
+            // 完成总体计时
+            const totalTime = Date.now() - performanceTiming.startTime;
+            console.log(`⏱️ 批量输入总耗时: ${totalTime}ms`);
+            
+            // 生成诊断报告（包含性能数据）
+            this.generateBatchInputDiagnostic(this.batchResults, saveResult, performanceTiming);
+            
+            // 完成批量处理
+            await this.completeBatchMonitor();
+            
+        } catch (error) {
+            console.error('❌ 批量提取或保存失败:', error);
+            
+            // 提供更具体的错误信息和建议
+            let errorMessage = '批量处理失败';
+            let suggestion = null;
+            
+            if (error.message?.includes('网络') || error.message?.includes('fetch')) {
+                errorMessage = '网络连接失败，无法完成批量处理';
+                suggestion = '请检查网络连接后重试';
+            } else if (error.message?.includes('飞书') || error.message?.includes('feishu')) {
+                errorMessage = '飞书服务异常，数据保存失败';
+                suggestion = '请检查飞书配置或稍后重试';
+            } else if (error.message?.includes('权限') || error.message?.includes('auth')) {
+                errorMessage = '权限验证失败';
+                suggestion = '请检查飞书应用权限配置';
+            } else if (error.message) {
+                errorMessage = `批量处理失败: ${error.message.substring(0, 50)}${error.message.length > 50 ? '...' : ''}`;
+            }
+            
+            this.showToast(errorMessage, 'error');
+            
+            // 延迟显示建议信息
+            if (suggestion) {
+                setTimeout(() => {
+                    this.showToast(`💡 ${suggestion}`, 'info');
+                }, 3500);
+            }
+        } finally {
+            this.isBatchMonitoring = false;
         }
     }
 
@@ -2470,7 +3256,12 @@ class XiaohongshuSidePanel {
      * 清空输入
      */
     clearInput() {
-        document.getElementById('productUrl').value = '';
+        if (this.inputModeManager) {
+            this.inputModeManager.clear();
+        } else {
+            // 兜底处理
+            document.getElementById('productUrl').value = '';
+        }
         this.validateUrl();
     }
 
@@ -2480,12 +3271,31 @@ class XiaohongshuSidePanel {
     async pasteFromClipboard() {
         try {
             const text = await navigator.clipboard.readText();
-            if (text && this.isXiaohongshuUrl(text)) {
-                document.getElementById('productUrl').value = text;
+            if (text) {
+                // 使用输入模式管理器来智能处理粘贴内容
+                if (this.inputModeManager) {
+                    this.inputModeManager.setValue(text);
+                } else {
+                    // 兜底处理
+                    document.getElementById('productUrl').value = text;
+                }
+                
+                // 验证粘贴的内容
+                const urls = this.inputModeManager ? this.inputModeManager.getCurrentUrls() : [text.trim()];
+                const validUrls = urls.filter(url => this.isXiaohongshuUrl(url));
+                
+                if (validUrls.length > 0) {
+                    const message = urls.length === validUrls.length 
+                        ? `已粘贴 ${validUrls.length} 个有效链接`
+                        : `已粘贴 ${validUrls.length}/${urls.length} 个有效链接`;
+                    this.showToast(message, 'success');
+                } else {
+                    this.showToast('剪贴板中没有有效的小红书链接', 'warning');
+                }
+                
                 this.validateUrl();
-                this.showToast('链接已粘贴', 'success');
             } else {
-                this.showToast('剪贴板中没有有效的小红书链接', 'warning');
+                this.showToast('剪贴板为空', 'warning');
             }
         } catch (error) {
             console.error('粘贴失败:', error);
@@ -3244,6 +4054,144 @@ class XiaohongshuSidePanel {
     }
 
     /**
+     * 生成批量输入诊断报告
+     */
+    generateBatchInputDiagnostic(batchResults, saveResult, performanceTiming = null) {
+        const diagnostic = {
+            时间戳: new Date().toISOString(),
+            处理模式: '批量输入',
+            输入统计: {
+                总链接数: batchResults?.length || 0,
+                提取成功: batchResults?.filter(r => r.success).length || 0,
+                提取失败: batchResults?.filter(r => !r.success).length || 0,
+                成功率: batchResults?.length ? 
+                    `${((batchResults.filter(r => r.success).length / batchResults.length) * 100).toFixed(1)}%` : '0%'
+            },
+            数据验证: {
+                有效商品ID数: batchResults?.filter(r => r.success && r.data?.productId).length || 0,
+                缺失商品ID数: batchResults?.filter(r => r.success && !r.data?.productId).length || 0,
+                数据结构问题: batchResults?.filter(r => r.success && (!r.data || Object.keys(r.data).length === 0)).length || 0
+            },
+            保存统计: saveResult ? {
+                创建记录: saveResult.created || 0,
+                更新记录: saveResult.updated || 0,
+                失败记录: saveResult.failed || 0,
+                保存成功率: saveResult.total ? 
+                    `${(((saveResult.created + saveResult.updated) / saveResult.total) * 100).toFixed(1)}%` : '0%',
+                主要错误: saveResult.errors?.slice(0, 3) || []
+            } : { 状态: '未执行保存' },
+            性能指标: performanceTiming ? {
+                总耗时: `${Date.now() - performanceTiming.startTime}ms`,
+                数据提取耗时: performanceTiming.extractionEnd ? 
+                    `${performanceTiming.extractionEnd - performanceTiming.extractionStart}ms` : '未完成',
+                智能保存耗时: performanceTiming.saveEnd ? 
+                    `${performanceTiming.saveEnd - performanceTiming.saveStart}ms` : '未执行',
+                平均每个商品耗时: batchResults?.length ? 
+                    `${Math.round((Date.now() - performanceTiming.startTime) / batchResults.length)}ms/个` : '无法计算',
+                内存使用: `${(JSON.stringify(batchResults || {}).length / 1024).toFixed(1)}KB`,
+                处理状态: this.isBatchMonitoring ? '进行中' : '已完成'
+            } : {
+                总耗时: '未测量',
+                内存使用: `${(JSON.stringify(batchResults || {}).length / 1024).toFixed(1)}KB`,
+                处理状态: this.isBatchMonitoring ? '进行中' : '已完成'
+            }
+        };
+        
+        console.log('📊 批量输入诊断报告:', diagnostic);
+        
+        // 如果启用详细调试，显示更多信息
+        if (window.BATCH_INPUT_DEBUG) {
+            console.log('🔍 详细数据分析:');
+            console.log('  - 原始提取结果:', batchResults?.slice(0, 3));
+            console.log('  - 数据结构示例:', batchResults?.find(r => r.success)?.data);
+            console.log('  - 失败案例:', batchResults?.filter(r => !r.success).slice(0, 2));
+        }
+        
+        return diagnostic;
+    }
+
+    /**
+     * 启用/禁用批量输入详细调试
+     * 用法: 在浏览器控制台中执行 window.toggleBatchInputDebug()
+     */
+    static enableBatchInputDebug(enable = true) {
+        window.BATCH_INPUT_DEBUG = enable;
+        console.log(enable ? 
+            '🔍 批量输入详细调试已启用 - 将显示更多诊断信息' : 
+            '🔍 批量输入详细调试已禁用'
+        );
+    }
+
+    /**
+     * 切换批量输入调试模式 (全局函数)
+     */
+    static setupDebugToggle() {
+        window.toggleBatchInputDebug = () => {
+            const currentState = !!window.BATCH_INPUT_DEBUG;
+            this.enableBatchInputDebug(!currentState);
+        };
+        
+        window.showBatchInputHelp = () => {
+            console.log(`
+🛠️ 批量输入调试工具:
+├─ toggleBatchInputDebug() - 切换详细调试模式
+├─ showBatchInputHelp() - 显示此帮助信息  
+├─ window.BATCH_INPUT_DEBUG - 当前调试状态: ${!!window.BATCH_INPUT_DEBUG}
+
+📊 调试信息说明:
+├─ 详细调试模式会显示原始数据结构、失败案例等
+├─ 性能计时会自动记录各阶段耗时
+├─ 诊断报告会分析数据验证和保存统计
+
+💡 使用建议:
+├─ 遇到问题时先启用详细调试模式
+├─ 查看控制台中的📊诊断报告
+├─ 关注⚠️和❌标记的错误信息
+            `);
+        };
+        
+        // 初始化时显示调试帮助
+        console.log('🛠️ 批量输入调试工具已就绪，输入 showBatchInputHelp() 查看使用说明');
+    }
+
+    /**
+     * 根据错误类型生成用户友好的建议
+     */
+    generateFailureSuggestions(errors) {
+        if (!errors || errors.length === 0) return null;
+        
+        const errorTypes = errors.join(' ').toLowerCase();
+        
+        // 检查常见错误类型并提供对应建议
+        if (errorTypes.includes('商品id') || errorTypes.includes('productid')) {
+            return '检查商品链接格式是否正确，确保链接包含有效的商品ID';
+        }
+        
+        if (errorTypes.includes('网络') || errorTypes.includes('timeout') || errorTypes.includes('连接')) {
+            return '网络问题，请稍后重试或检查网络连接';
+        }
+        
+        if (errorTypes.includes('权限') || errorTypes.includes('授权') || errorTypes.includes('auth')) {
+            return '飞书权限问题，请检查应用配置和表格权限';
+        }
+        
+        if (errorTypes.includes('数据格式') || errorTypes.includes('validation')) {
+            return '数据格式不符合要求，请检查商品页面是否正常显示';
+        }
+        
+        if (errorTypes.includes('创建失败') || errorTypes.includes('更新失败')) {
+            return '保存到飞书失败，请检查飞书配置和网络连接';
+        }
+        
+        if (errorTypes.includes('提取失败') || errorTypes.includes('extraction')) {
+            return '数据提取失败，可能是页面结构变化或网络问题';
+        }
+        
+        // 默认建议
+        return '请检查网络连接、飞书配置和商品链接有效性，或稍后重试';
+    }
+
+    /**
      * 显示吐司消息
      */
     showToast(message, type = 'info') {
@@ -3709,10 +4657,10 @@ class XiaohongshuSidePanel {
     }
 
     /**
-     * 完成批量监控
+     * 完成批量监控/批量输入处理
      */
     async completeBatchMonitor() {
-        console.log('🏁 批量监控完成');
+        console.log('🏁 批量处理完成');
         
         // Phase 2: 清理标签页池
         if (this.tabPoolManager) {
@@ -3722,13 +4670,75 @@ class XiaohongshuSidePanel {
         // 隐藏进度区域
         document.getElementById('batchProgressSection').style.display = 'none';
         
-        // 获取成功的监控结果用于存储到飞书表格
+        // 🔧 修改：最优先检查批量输入状态
+        const isBatchInputProcessed = this.batchInputSaveResult !== undefined;
+        
+        // 检查商品来源，判断是否为批量输入
+        const hasBatchInputProducts = this.selectedProducts && 
+            this.selectedProducts.some(p => p.isFromBatchInput);
+            
+        console.log('🔍 批量处理状态检查:', { 
+            isBatchInputProcessed, 
+            hasBatchInputProducts,
+            hasSelectedProducts: !!this.selectedProducts,
+            selectedProductsCount: this.selectedProducts?.length || 0,
+            selectedProductsSample: this.selectedProducts?.slice(0, 2).map(p => ({
+                isFromBatchInput: p.isFromBatchInput,
+                productId: p.productId,
+                tempIndex: p.tempIndex
+            }))
+        });
+        
+        if (isBatchInputProcessed || hasBatchInputProducts) {
+            // 批量输入：直接显示结果，跳过所有旧的保存逻辑
+            console.log('📊 批量输入处理完成，直接显示结果...');
+            
+            if (isBatchInputProcessed && this.batchInputSaveResult) {
+                // 有保存结果，使用它
+                const saveResult = this.batchInputSaveResult;
+                this.timeSeriesUpdateResult = {
+                    success: saveResult.created + saveResult.updated,
+                    failed: saveResult.failed,
+                    errors: saveResult.errors || [],
+                    details: saveResult,
+                    dateStr: new Date().toLocaleDateString(),
+                    successRate: saveResult.total > 0 ? `${Math.round(((saveResult.created + saveResult.updated) / saveResult.total) * 100)}%` : '0%',
+                    isBatchInput: true
+                };
+                delete this.batchInputSaveResult;
+            } else {
+                // 没有保存结果（可能飞书未配置），使用基本统计
+                const successResults = this.batchResults.filter(r => r.success);
+                const successCount = successResults.length;
+                const failCount = this.batchResults.filter(r => !r.success).length;
+                
+                this.timeSeriesUpdateResult = {
+                    success: 0,
+                    failed: 0,
+                    errors: ['批量输入完成，但未保存到飞书（可能未配置）'],
+                    details: { extractSuccess: successCount, extractFailed: failCount },
+                    dateStr: new Date().toLocaleDateString(),
+                    successRate: '0%',
+                    isBatchInput: true
+                };
+                
+                console.log('📊 批量输入数据提取完成，但未保存到飞书');
+            }
+            
+            // 🔧 重要：直接显示结果并返回，不执行后续的批量监控保存逻辑
+            this.showBatchResults();
+            return;
+        }
+        
+        // 批量监控：执行原有逻辑
         const successResults = this.batchResults.filter(r => r.success);
         const successCount = successResults.length;
         const failCount = this.batchResults.filter(r => !r.success).length;
         
-        // 如果有成功的结果且配置了飞书，则保存到表格
+        console.log('📊 批量监控处理:', { successCount, failCount });
+        
         if (successCount > 0 && this.feishuConfig && this.feishuConfig.appToken) {
+            // 批量监控：使用原有的保存逻辑
             try {
                 console.log(`💾 开始将 ${successCount} 个成功结果保存到飞书表格...`);
                 
@@ -3818,7 +4828,12 @@ class XiaohongshuSidePanel {
                 };
             }
         } else {
-            this.showToast(`监控完成！成功: ${successCount}, 失败: ${failCount}`, 'success');
+            // 批量监控或批量输入但未配置飞书
+            if (isBatchInputProcessed) {
+                console.log('📊 批量输入完成，未配置飞书保存');
+            } else {
+                this.showToast(`监控完成！成功: ${successCount}, 失败: ${failCount}`, 'success');
+            }
         }
         
         // 显示结果区域
@@ -4037,9 +5052,10 @@ class XiaohongshuSidePanel {
 
     /**
      * 并发处理批量监控（Phase 2优化版本）
+     * @param {boolean} isBatchInput - 是否为批量输入模式，如果是则不自动调用completeBatchMonitor
      */
-    async processBatchMonitorConcurrent() {
-        console.log('🚀 启动并发批量监控模式');
+    async processBatchMonitorConcurrent(isBatchInput = false) {
+        console.log('🚀 启动并发批量处理模式', { isBatchInput });
         
         try {
             // 初始化并发架构（如果尚未初始化）
@@ -4060,20 +5076,26 @@ class XiaohongshuSidePanel {
             // 保存结果
             this.batchResults = results;
             
-            console.log('✅ 并发批量监控完成', {
+            console.log('✅ 并发批量处理完成', {
                 总数量: results.length,
                 成功: results.filter(r => r.success).length,
                 失败: results.filter(r => !r.success).length,
-                性能提升: '5倍并发速度'
+                性能提升: '5倍并发速度',
+                模式: isBatchInput ? '批量输入' : '批量监控'
             });
 
-            // 监控完成后的处理
-            await this.completeBatchMonitor();
+            // 🔧 修改：只有在批量监控模式下才自动调用completeBatchMonitor
+            if (!isBatchInput) {
+                console.log('📊 批量监控模式：自动调用completeBatchMonitor');
+                await this.completeBatchMonitor();
+            } else {
+                console.log('📊 批量输入模式：跳过自动completeBatchMonitor调用');
+            }
 
             return results;
 
         } catch (error) {
-            console.error('❌ 并发批量监控失败:', error);
+            console.error('❌ 并发批量处理失败:', error);
             throw error;
         }
     }
@@ -4853,4 +5875,7 @@ class TabPoolManager {
 // 初始化侧边栏
 document.addEventListener('DOMContentLoaded', () => {
     new XiaohongshuSidePanel();
+    
+    // 🔧 初始化批量输入调试工具
+    XiaohongshuSidePanel.setupDebugToggle();
 });
