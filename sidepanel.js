@@ -977,8 +977,12 @@ class FeishuAPI {
             
             if (fields[productSalesField] || fields[storeSalesField]) {
                 salesData.date = dateFormat;
-                salesData.productSales = fields[productSalesField];
-                salesData.storeSales = fields[storeSalesField];
+                // 保存原始字段数据
+                salesData.productSales = FeishuAPI.extractFieldValue(fields[productSalesField]);
+                salesData.storeSales = FeishuAPI.extractFieldValue(fields[storeSalesField]);
+                // 同时保存动态字段名的数据，供getMonitorStatus方法使用
+                salesData[productSalesField] = FeishuAPI.extractFieldValue(fields[productSalesField]);
+                salesData[storeSalesField] = FeishuAPI.extractFieldValue(fields[storeSalesField]);
                 break;
             }
         }
@@ -1107,10 +1111,8 @@ class FeishuAPI {
         console.log('📝 开始映射Excel行数据:', {
             原始字段数量: Object.keys(excelRow).length,
             字段名列表: Object.keys(excelRow),
-            商品销量原始值: excelRow['商品销量'],
-            销量原始值: excelRow['销量'],
             样本数据: Object.fromEntries(
-                Object.entries(excelRow).slice(0, 5).map(([k, v]) => [
+                Object.entries(excelRow).slice(0, 3).map(([k, v]) => [
                     k, typeof v === 'string' && v.length > 30 ? v.substring(0, 27) + '...' : v
                 ])
             )
@@ -1414,18 +1416,6 @@ class FeishuAPI {
             console.log('✅ 所有字段类型正确匹配飞书多维表格要求');
         }
         
-        // 🔍 最终映射结果调试
-        console.log('📋 最终映射结果:', {
-            字段总数: Object.keys(record).length,
-            商品销量字段: record['商品销量'],
-            商品销量类型: typeof record['商品销量'],
-            商品销量是否存在: '商品销量' in record,
-            包含的字段: Object.keys(record),
-            前5个字段值: Object.fromEntries(
-                Object.entries(record).slice(0, 5).map(([k, v]) => [k, v])
-            )
-        });
-        
         return record;
     }
 
@@ -1586,30 +1576,13 @@ class FeishuAPI {
                     const requestBody = {
                         records: batch.map(record => ({ fields: record }))
                     };
-                    
-                    // 🔍 特别检查商品销量字段
-                    const salesDebugInfo = [];
-                    requestBody.records.forEach((record, index) => {
-                        const salesValue = record.fields['商品销量'];
-                        salesDebugInfo.push({
-                            记录: index + 1,
-                            商品销量值: salesValue,
-                            类型: typeof salesValue,
-                            是否为数字: typeof salesValue === 'number',
-                            值是否有效: salesValue !== null && salesValue !== undefined
-                        });
-                    });
-                    
-                    console.log(`🔍 批次 ${batchNum} 商品销量字段调试信息:`, salesDebugInfo);
-                    
                     console.log(`📤 批次 ${batchNum} 请求体结构:`, {
                         recordsCount: requestBody.records.length,
                         sampleRecord: requestBody.records[0] ? {
                             fieldsCount: Object.keys(requestBody.records[0].fields).length,
                             fieldNames: Object.keys(requestBody.records[0].fields),
-                            商品销量字段值: requestBody.records[0].fields['商品销量'],
                             sampleFieldValues: Object.fromEntries(
-                                Object.entries(requestBody.records[0].fields).slice(0, 5).map(([k, v]) => [
+                                Object.entries(requestBody.records[0].fields).slice(0, 3).map(([k, v]) => [
                                     k, 
                                     typeof v === 'string' && v.length > 30 ? v.substring(0, 27) + '...' : v
                                 ])
@@ -1791,80 +1764,6 @@ class FeishuAPI {
     // ===================== 时间序列数据存储功能 =====================
 
     /**
-     * 确保基本字段存在（商品销量、店铺销量等基础字段）
-     */
-    async ensureBasicFields(appId, appSecret, appToken, tableId) {
-        try {
-            console.log('🔧 确保基本字段存在...');
-            
-            // 获取现有字段列表
-            const existingFields = await this.getTableFields(appId, appSecret, appToken, tableId);
-            console.log('📋 现有字段列表:', existingFields.map(f => f.field_name));
-            
-            const fieldsToCreate = [];
-            
-            // 检查基本的商品销量字段
-            if (!existingFields.some(field => field.field_name === '商品销量')) {
-                fieldsToCreate.push({
-                    field_name: '商品销量',
-                    type: 2, // 数字类型
-                    ui_type: "Number",
-                    property: {
-                        formatter: "0"
-                    },
-                    description: {
-                        text: '商品销量（基础字段）',
-                        disable_sync: true
-                    }
-                });
-                console.log('⚠️ 缺少基本的"商品销量"字段，将创建');
-            } else {
-                console.log('✅ "商品销量"字段已存在');
-            }
-            
-            // 检查基本的店铺销量字段
-            if (!existingFields.some(field => field.field_name === '店铺销量')) {
-                fieldsToCreate.push({
-                    field_name: '店铺销量',
-                    type: 2, // 数字类型
-                    ui_type: "Number",
-                    property: {
-                        formatter: "0"
-                    },
-                    description: {
-                        text: '店铺销量（基础字段）',
-                        disable_sync: true
-                    }
-                });
-                console.log('⚠️ 缺少基本的"店铺销量"字段，将创建');
-            } else {
-                console.log('✅ "店铺销量"字段已存在');
-            }
-
-            if (fieldsToCreate.length > 0) {
-                console.log(`📝 需要创建 ${fieldsToCreate.length} 个基本字段:`, fieldsToCreate.map(f => f.field_name));
-                
-                for (const fieldDef of fieldsToCreate) {
-                    try {
-                        await this.createTableField(appId, appSecret, appToken, tableId, fieldDef);
-                        console.log(`✅ 基本字段"${fieldDef.field_name}"创建成功`);
-                    } catch (error) {
-                        console.error(`❌ 创建基本字段"${fieldDef.field_name}"失败:`, error);
-                        throw error;
-                    }
-                }
-            } else {
-                console.log('✅ 所有基本字段都已存在');
-            }
-            
-            return { success: true, fieldsCreated: fieldsToCreate.length };
-        } catch (error) {
-            console.error('❌ 确保基本字段存在失败:', error);
-            throw error;
-        }
-    }
-
-    /**
      * 确保时间序列字段存在（如不存在则创建）
      */
     async ensureTimeSeriesFields(appId, appSecret, appToken, tableId, date = null) {
@@ -1880,6 +1779,9 @@ class FeishuAPI {
             
             const fieldsToCreate = [];
             
+            // 获取详细时间字符串用于描述
+            const detailTimeStr = this.getCurrentDetailTimeString();
+            
             // 检查商品销量字段
             if (!existingFields.some(field => field.field_name === productSalesField)) {
                 fieldsToCreate.push({
@@ -1890,7 +1792,7 @@ class FeishuAPI {
                         formatter: "0"
                     },
                     description: {
-                        text: `${dateStr}采集的商品销量数据`,
+                        text: `${detailTimeStr}采集的商品销量数据`,
                         disable_sync: true
                     }
                 });
@@ -1906,7 +1808,7 @@ class FeishuAPI {
                         formatter: "0"
                     },
                     description: {
-                        text: `${dateStr}采集的店铺销量数据`,
+                        text: `${detailTimeStr}采集的店铺销量数据`,
                         disable_sync: true
                     }
                 });
@@ -2595,6 +2497,252 @@ class FeishuAPI {
         const day = now.getDate();
         return `${month}月${day}日`;
     }
+
+    /**
+     * 获取当前详细时间字符串（MM月DD日HH点MM分格式）
+     */
+    getCurrentDetailTimeString() {
+        const now = new Date();
+        const month = now.getMonth() + 1;
+        const day = now.getDate();
+        const hour = now.getHours();
+        const minute = now.getMinutes();
+        return `${month}月${day}日${hour}点${minute.toString().padStart(2, '0')}分`;
+    }
+
+    /**
+     * 删除单条记录
+     */
+    async deleteRecord(appId, appSecret, appToken, tableId, recordId) {
+        try {
+            const token = await this.ensureValidToken(appId, appSecret);
+            
+            const url = `https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records/${recordId}`;
+            
+            console.log(`🗑️ 开始删除记录 - recordId: ${recordId}`);
+            console.log(`📡 删除请求URL: ${url}`);
+            
+            const response = await fetch(url, {
+                method: 'DELETE',
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                }
+            });
+
+            console.log(`📊 删除响应状态码: ${response.status}`);
+            
+            const data = await response.json();
+            console.log(`📋 删除API响应:`, JSON.stringify(data, null, 2));
+            
+            // 添加更详细的状态码检查
+            if (response.status !== 200) {
+                console.warn(`⚠️ HTTP状态码异常: ${response.status}, 响应:`, data);
+            }
+            
+            if (data.code === 0) {
+                console.log(`✅ 删除成功 - recordId: ${recordId}`);
+                return { success: true };
+            } else {
+                console.error(`❌ 删除失败 - recordId: ${recordId}, 错误码: ${data.code}, 错误信息: ${data.msg}`);
+                return { success: false, error: `[${data.code}] ${data.msg}` };
+            }
+        } catch (error) {
+            console.error(`💥 删除记录异常 - recordId: ${recordId}, 错误:`, error);
+            return { success: false, error: error.message };
+        }
+    }
+
+    /**
+     * 批量删除记录
+     */
+    async batchDeleteRecords(appId, appSecret, appToken, tableId, recordIds, progressCallback = null) {
+        console.log(`🗑️ 开始批量删除 ${recordIds.length} 条记录...`);
+        
+        const results = {
+            success: 0,
+            failed: 0,
+            errors: []
+        };
+
+        // 批量处理，每批处理10条记录（避免API限制）
+        const batchSize = 10;
+        const totalBatches = Math.ceil(recordIds.length / batchSize);
+
+        for (let i = 0; i < recordIds.length; i += batchSize) {
+            const batchNum = Math.floor(i / batchSize) + 1;
+            const batch = recordIds.slice(i, i + batchSize);
+            
+            console.log(`🔄 处理第 ${batchNum}/${totalBatches} 批删除 (${batch.length} 条记录)...`);
+            
+            // 显示进度
+            if (progressCallback) {
+                progressCallback({
+                    current: Math.min(i + batchSize, recordIds.length),
+                    total: recordIds.length,
+                    batch: batchNum,
+                    totalBatches: totalBatches,
+                    status: `正在删除第 ${batchNum} 批...`
+                });
+            }
+            
+            // 并发删除当前批次的记录
+            const deletePromises = batch.map(recordId => 
+                this.deleteRecord(appId, appSecret, appToken, tableId, recordId)
+            );
+            
+            try {
+                const batchResults = await Promise.allSettled(deletePromises);
+                
+                // 统计批次结果
+                batchResults.forEach((result, index) => {
+                    const recordId = batch[index];
+                    if (result.status === 'fulfilled' && result.value.success) {
+                        results.success++;
+                        console.log(`✅ 批次 ${batchNum} 记录 ${recordId} 删除成功`);
+                    } else {
+                        results.failed++;
+                        const errorMessage = result.status === 'rejected' ? 
+                            result.reason.message : 
+                            result.value.error;
+                        results.errors.push({
+                            recordId,
+                            error: errorMessage,
+                            timestamp: new Date().toISOString()
+                        });
+                        console.error(`❌ 批次 ${batchNum} 记录 ${recordId} 删除失败:`, errorMessage);
+                    }
+                });
+                
+                console.log(`📊 批次 ${batchNum} 完成: 成功 ${results.success}, 失败 ${results.failed}`);
+                
+                // 批次间延迟，避免API限制
+                if (i + batchSize < recordIds.length) {
+                    console.log(`⏱️ 批次间延迟 ${this.batchDelay}ms...`);
+                    await new Promise(resolve => setTimeout(resolve, this.batchDelay));
+                }
+                
+            } catch (error) {
+                console.error(`💥 批次 ${batchNum} 处理异常:`, error);
+                // 将整个批次标记为失败
+                batch.forEach(recordId => {
+                    results.failed++;
+                    results.errors.push({
+                        recordId,
+                        error: error.message,
+                        timestamp: new Date().toISOString()
+                    });
+                });
+            }
+        }
+
+        console.log(`🏁 批量删除完成: 总计 ${recordIds.length} 条记录, 成功 ${results.success} 条, 失败 ${results.failed} 条`);
+        
+        if (results.errors.length > 0) {
+            console.log(`❌ 删除失败的记录:`, results.errors);
+        }
+
+        return results;
+    }
+
+    /**
+     * 真正的批量删除记录 - 使用飞书官方批量删除API
+     */
+    async trueBatchDeleteRecords(appId, appSecret, appToken, tableId, recordIds, progressCallback = null) {
+        console.log(`🗑️ 开始真正批量删除 ${recordIds.length} 条记录...`);
+        
+        const results = {
+            success: 0,
+            failed: 0,
+            errors: []
+        };
+
+        // 飞书API限制：每次最多500条记录
+        const batchSize = 500;
+        const totalBatches = Math.ceil(recordIds.length / batchSize);
+
+        for (let i = 0; i < recordIds.length; i += batchSize) {
+            const batchNum = Math.floor(i / batchSize) + 1;
+            const batch = recordIds.slice(i, i + batchSize);
+            
+            console.log(`🔄 处理第 ${batchNum}/${totalBatches} 批真正批量删除 (${batch.length} 条记录)...`);
+            
+            // 显示进度
+            if (progressCallback) {
+                progressCallback({
+                    current: Math.min(i + batchSize, recordIds.length),
+                    total: recordIds.length,
+                    batch: batchNum,
+                    totalBatches: totalBatches,
+                    status: `正在批量删除第 ${batchNum} 批...`
+                });
+            }
+            
+            try {
+                const token = await this.ensureValidToken(appId, appSecret);
+                
+                const url = `https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records/batch_delete`;
+                
+                console.log(`📡 批量删除请求URL: ${url}`);
+                console.log(`📋 批次 ${batchNum} 删除记录ID:`, batch.slice(0, 3), batch.length > 3 ? '...' : '');
+                
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        records: batch
+                    })
+                });
+
+                console.log(`📊 批次 ${batchNum} 删除响应状态码: ${response.status}`);
+                
+                const data = await response.json();
+                console.log(`📋 批次 ${batchNum} 删除API响应:`, JSON.stringify(data, null, 2));
+                
+                if (response.status === 200 && data.code === 0) {
+                    results.success += batch.length;
+                    console.log(`✅ 批次 ${batchNum} 批量删除成功: ${batch.length} 条记录`);
+                } else {
+                    results.failed += batch.length;
+                    const errorMessage = `HTTP ${response.status}: ${data.msg || data.message || '未知错误'}`;
+                    results.errors.push({
+                        batch: batchNum,
+                        recordIds: batch,
+                        error: errorMessage,
+                        timestamp: new Date().toISOString()
+                    });
+                    console.error(`❌ 批次 ${batchNum} 批量删除失败:`, errorMessage);
+                }
+                
+                // 批次间延迟，避免API限制
+                if (i + batchSize < recordIds.length) {
+                    console.log(`⏱️ 批次间延迟 ${this.batchDelay}ms...`);
+                    await new Promise(resolve => setTimeout(resolve, this.batchDelay));
+                }
+                
+            } catch (error) {
+                console.error(`💥 批次 ${batchNum} 批量删除异常:`, error);
+                results.failed += batch.length;
+                results.errors.push({
+                    batch: batchNum,
+                    recordIds: batch,
+                    error: error.message,
+                    timestamp: new Date().toISOString()
+                });
+            }
+        }
+
+        console.log(`🏁 真正批量删除完成: 总计 ${recordIds.length} 条记录, 成功 ${results.success} 条, 失败 ${results.failed} 条`);
+        
+        if (results.errors.length > 0) {
+            console.log(`❌ 批量删除失败的记录:`, results.errors);
+        }
+
+        return results;
+    }
 }
 
 /**
@@ -3250,8 +3398,8 @@ class FeishuDuplicateCleanup {
         this.appToken = feishuConfig.appToken;
         this.tableId = feishuConfig.tableId;
         this.cleanupStrategy = {
-            // 保留策略：保留最新修改的记录
-            keepLatest: true,
+            // 保留策略：保留最早出现的记录
+            keepLatest: false,
             // 备份策略：清理前创建备份
             createBackup: true,
             // 验证策略：清理后验证数据完整性
@@ -3454,17 +3602,17 @@ class FeishuDuplicateCleanup {
         };
         
         duplicateGroups.forEach(group => {
-            // 按时间排序，保留最新的
+            // 按时间排序，保留最早的
             const sorted = group.records.sort((a, b) => {
                 const timeA = this.getRecordTimestamp(a);
                 const timeB = this.getRecordTimestamp(b);
-                return timeB - timeA; // 降序：最新的在前
+                return timeA - timeB; // 升序：最早的在前
             });
             
-            plan.toKeep.push(sorted[0]); // 保留第一个（最新）
+            plan.toKeep.push(sorted[0]); // 保留第一个（最早）
             plan.toRemove.push(...sorted.slice(1)); // 移除其余
             
-            console.log(`📝 商品ID ${group.productId}: 保留1个，移除${sorted.length - 1}个`);
+            console.log(`📝 商品ID ${group.productId}: 保留1个（最早），移除${sorted.length - 1}个（后出现）`);
         });
         
         console.log(`📋 清理计划: 保留 ${plan.toKeep.length} 个记录，移除 ${plan.toRemove.length} 个记录`);
@@ -3506,11 +3654,62 @@ class FeishuDuplicateCleanup {
             errors: []
         };
         
-        // 这里会批量删除记录
-        // 由于需要调用飞书API，这里先返回模拟结果
-        result.removedCount = plan.toRemove.length;
+        if (!plan.toRemove || plan.toRemove.length === 0) {
+            console.log('📋 没有需要删除的记录');
+            return result;
+        }
+
+        try {
+            console.log(`🗑️ 准备删除 ${plan.toRemove.length} 条重复记录...`);
+            
+            // 提取需要删除的记录ID - 添加调试信息
+            const recordIds = plan.toRemove.map(record => {
+                const recordId = record.record_id;
+                if (!recordId) {
+                    console.error('❌ 记录缺少record_id:', record);
+                }
+                return recordId;
+            }).filter(id => id); // 过滤掉无效的ID
+            
+            console.log('📋 待删除记录ID列表:', recordIds.slice(0, 5), recordIds.length > 5 ? '...' : '');
+            console.log('📊 有效记录ID数量:', recordIds.length);
+            
+            if (recordIds.length === 0) {
+                console.error('❌ 没有有效的记录ID可以删除');
+                return result;
+            }
+            
+            // 调用飞书API真正批量删除记录
+            const deleteResults = await this.feishuAPI.trueBatchDeleteRecords(
+                this.appId,
+                this.appSecret, 
+                this.appToken,
+                this.tableId,
+                recordIds,
+                (progress) => {
+                    console.log(`🗑️ 真正批量删除进度: ${progress.current}/${progress.total} (批次 ${progress.batch}/${progress.totalBatches})`);
+                }
+            );
+            
+            // 统计结果
+            result.removedCount = deleteResults.success;
+            result.errors = deleteResults.errors;
+            
+            console.log(`✅ 清理执行完成: 成功删除 ${result.removedCount} 条记录, 失败 ${deleteResults.failed} 条`);
+            
+            if (deleteResults.failed > 0) {
+                console.warn(`⚠️ 有 ${deleteResults.failed} 条记录删除失败，详细错误:`, result.errors);
+            }
+            
+        } catch (error) {
+            console.error('❌ 执行清理时发生异常:', error);
+            result.errors.push({
+                phase: 'batch_delete',
+                error: error.message,
+                timestamp: new Date().toISOString()
+            });
+        }
         
-        console.log(`✅ 清理执行完成: 移除 ${result.removedCount} 个记录`);
         return result;
     }
     
@@ -3519,7 +3718,31 @@ class FeishuDuplicateCleanup {
      */
     async verifyCleanupResult() {
         console.log('✅ 验证清理结果...');
-        return { success: true };
+        
+        try {
+            // 获取当前记录总数
+            const currentRecords = await this.getAllRecordsForDuplicateCheck();
+            const currentTotal = currentRecords.length;
+            console.log(`📊 清理后记录总数: ${currentTotal}`);
+            
+            // 重新扫描，检查重复数据是否真的被清理
+            const verificationScan = await this.scanDuplicateRecords();
+            console.log(`🔍 清理后重复记录组数: ${verificationScan.duplicateGroups}`);
+            console.log(`🔍 清理后重复记录数: ${verificationScan.duplicateRecords}`);
+            
+            return {
+                success: verificationScan.duplicateGroups === 0,
+                remainingDuplicates: verificationScan.duplicateGroups,
+                currentTotal: currentTotal,
+                details: verificationScan
+            };
+        } catch (error) {
+            console.error('❌ 验证清理结果失败:', error);
+            return {
+                success: false,
+                error: error.message
+            };
+        }
     }
     
     /**
@@ -3607,17 +3830,11 @@ class XiaohongshuSidePanel {
         document.getElementById('closeSettingsBtn').addEventListener('click', () => this.closeSettings());
         document.getElementById('settingsOverlay').addEventListener('click', () => this.closeSettings());
         
-        // 设置
-        document.getElementById('autoExtract').addEventListener('change', () => this.saveSettings());
-        document.getElementById('soundNotification').addEventListener('change', () => this.saveSettings());
-        
-        // 帮助和反馈
-        document.getElementById('helpBtn').addEventListener('click', () => this.showHelp());
-        document.getElementById('feedbackBtn').addEventListener('click', () => this.showFeedback());
         
         // 飞书配置相关
         document.getElementById('testConnectionBtn').addEventListener('click', () => this.testFeishuConnection());
         document.getElementById('saveConfigBtn').addEventListener('click', () => this.saveFeishuConfig());
+        document.getElementById('toggleSecret').addEventListener('click', () => this.togglePasswordVisibility());
         
         // Sprint 3 架构优化 - 数据清理工具事件
         document.getElementById('scanDuplicatesBtn').addEventListener('click', () => this.scanDuplicateData());
@@ -3639,6 +3856,11 @@ class XiaohongshuSidePanel {
         document.getElementById('pauseMonitorBtn').addEventListener('click', () => this.pauseBatchMonitor());
         document.getElementById('exportResultsBtn').addEventListener('click', () => this.exportBatchResults());
         document.getElementById('retryFailedBtn').addEventListener('click', () => this.retryFailedProducts());
+        
+        // 商品列表筛选功能
+        document.getElementById('productSearchInput')?.addEventListener('input', (e) => this.filterProducts());
+        document.getElementById('monitorStatusFilter')?.addEventListener('change', (e) => this.filterProducts());
+        document.getElementById('resetFiltersBtn')?.addEventListener('click', () => this.resetFilters());
         
         // 输入框事件
         const urlInput = document.getElementById('productUrl');
@@ -4592,14 +4814,8 @@ class XiaohongshuSidePanel {
      */
     async loadSettings() {
         try {
-            const result = await chrome.storage.sync.get(['settings']);
-            const settings = result.settings || {
-                autoExtract: false,
-                soundNotification: true
-            };
-            
-            document.getElementById('autoExtract').checked = settings.autoExtract;
-            document.getElementById('soundNotification').checked = settings.soundNotification;
+            // 设置模块已被删除，保留方法以避免调用错误
+            console.log('✅ 设置加载完成（已简化）');
         } catch (error) {
             console.error('加载设置失败:', error);
         }
@@ -4609,17 +4825,11 @@ class XiaohongshuSidePanel {
      * 保存设置
      */
     async saveSettings() {
-        const settings = {
-            autoExtract: document.getElementById('autoExtract').checked,
-            soundNotification: document.getElementById('soundNotification').checked
-        };
-        
         try {
-            await chrome.storage.sync.set({ settings });
-            this.showToast('设置已保存', 'success');
+            // 设置模块已被删除，保留方法以避免调用错误
+            console.log('✅ 设置保存完成（已简化）');
         } catch (error) {
             console.error('保存设置失败:', error);
-            this.showToast('设置保存失败', 'error');
         }
     }
 
@@ -4627,16 +4837,11 @@ class XiaohongshuSidePanel {
      * 获取设置
      */
     async getSettings() {
-        try {
-            const result = await chrome.storage.sync.get(['settings']);
-            return result.settings || {
-                autoExtract: false,
-                soundNotification: true
-            };
-        } catch (error) {
-            console.error('获取设置失败:', error);
-            return { autoExtract: false, soundNotification: true };
-        }
+        // 设置模块已被删除，返回默认配置
+        return {
+            autoExtract: false,
+            soundNotification: false
+        };
     }
 
     /**
@@ -4894,21 +5099,9 @@ class XiaohongshuSidePanel {
                 throw new Error('没有有效的数据可以上传:\n' + validationErrors.slice(0, 5).join('\n'));
             }
 
-            // 2.5. 确保飞书表格中存在基本字段
-            this.showUploadProgress(45, '检查并创建必要的表格字段...');
-            const { appId, appSecret, appToken, tableId } = this.feishuConfig;
-            
-            try {
-                console.log('🔧 确保基本字段存在（商品销量、店铺销量等）...');
-                await this.feishuAPI.ensureBasicFields(appId, appSecret, appToken, tableId);
-                console.log('✅ 基本字段检查完成');
-            } catch (error) {
-                console.error('❌ 创建基本字段失败:', error);
-                throw new Error(`创建必要字段失败: ${error.message}`);
-            }
-
             // 3. 获取现有记录用于去重
             this.showUploadProgress(50, '检查重复记录...');
+            const { appId, appSecret, appToken, tableId } = this.feishuConfig;
             const existingIds = await this.feishuAPI.getExistingRecords(appId, appSecret, appToken, tableId);
 
             // 4. 过滤重复记录
@@ -5443,19 +5636,6 @@ class XiaohongshuSidePanel {
         return url.substring(0, maxLength) + '...';
     }
 
-    /**
-     * 显示帮助
-     */
-    showHelp() {
-        this.showToast('帮助文档功能开发中...', 'info');
-    }
-
-    /**
-     * 显示反馈
-     */
-    showFeedback() {
-        this.showToast('反馈功能开发中...', 'info');
-    }
 
     /**
      * 打开设置面板
@@ -5476,6 +5656,24 @@ class XiaohongshuSidePanel {
         if (settingsPanel) {
             settingsPanel.classList.remove('show');
             document.body.style.overflow = '';
+        }
+    }
+
+    /**
+     * 切换密码显示/隐藏
+     */
+    togglePasswordVisibility() {
+        const passwordInput = document.getElementById('feishuAppSecret');
+        const toggleBtn = document.getElementById('toggleSecret');
+        
+        if (passwordInput && toggleBtn) {
+            if (passwordInput.type === 'password') {
+                passwordInput.type = 'text';
+                toggleBtn.textContent = '🙈';
+            } else {
+                passwordInput.type = 'password';
+                toggleBtn.textContent = '👁️';
+            }
         }
     }
 
@@ -5583,27 +5781,29 @@ class XiaohongshuSidePanel {
             const lastSalesData = product.latestSalesData || {};
             const displayName = product.productName || product.productId || '未知商品';
             
+            // 获取监控状态（内部判断今日是否已监控）
+            const monitorStatus = this.getMonitorStatus(product);
+            const isMonitoredToday = monitorStatus.isMonitored;
+            
             return `
-                <div class="product-item" data-index="${index}">
+                <div class="product-item" data-index="${index}" data-monitored-today="${isMonitoredToday ? 'true' : 'false'}">
                     <div class="product-checkbox">
                         <input type="checkbox" id="product_${index}" ${hasUrl ? '' : 'disabled'}>
                         <label for="product_${index}" class="checkbox-label"></label>
                     </div>
                     <div class="product-info">
                         <div class="product-name" title="${displayName}">
-                            ${displayName.length > 30 ? displayName.substring(0, 27) + '...' : displayName}
+                            ${displayName.length > 50 ? displayName.substring(0, 47) + '...' : displayName}
                         </div>
                         <div class="product-meta">
                             <span class="product-id">ID: ${product.productId || '无'}</span>
-                            ${lastSalesData.date ? `<span class="last-monitor">上次: ${lastSalesData.date}</span>` : ''}
-                        </div>
-                        <div class="product-sales">
-                            ${lastSalesData.productSales ? `商品: ${lastSalesData.productSales}` : ''}
-                            ${lastSalesData.storeSales ? `店铺: ${lastSalesData.storeSales}` : ''}
                         </div>
                     </div>
                     <div class="product-status">
-                        ${hasUrl ? '<span class="status-ok">✓</span>' : '<span class="status-error" title="缺少商品链接">⚠</span>'}
+                        <div class="monitor-status ${monitorStatus.class}">
+                            <div class="monitor-dot ${monitorStatus.dotClass}"></div>
+                            ${monitorStatus.short}
+                        </div>
                     </div>
                 </div>
             `;
@@ -5616,6 +5816,111 @@ class XiaohongshuSidePanel {
 
         // 初始状态：禁用开始按钮
         document.getElementById('startBatchMonitorBtn').disabled = true;
+        
+        // 更新底部状态栏
+        this.updateFooterStats();
+    }
+    
+    /**
+     * 获取商品监控状态信息
+     */
+    getMonitorStatus(product) {
+        const hasUrl = product.productUrl && product.productUrl.trim() !== '';
+        const lastSalesData = product.latestSalesData || {};
+        
+        if (!hasUrl) {
+            return {
+                text: '缺少商品链接',
+                short: '链接缺失',
+                class: 'monitoring-error',
+                dotClass: 'red',
+                isMonitored: false
+            };
+        }
+        
+        // 判断今日是否已监控：基于实际销量数据
+        // 生成今日的动态字段名
+        const today = new Date();
+        const month = today.getMonth() + 1;
+        const day = today.getDate();
+        const productSalesField = `商品销量(${month}月${day}日)`;
+        const storeSalesField = `店铺销量(${month}月${day}日)`;
+        
+        // 从实际字段中获取销量数据
+        const productSalesValue = lastSalesData[productSalesField];
+        const storeSalesValue = lastSalesData[storeSalesField];
+        
+        // 添加调试信息
+        console.log(`🔍 监控状态判断调试:`, {
+            productId: product.productId,
+            productSalesField,
+            storeSalesField,
+            productSalesValue,
+            storeSalesValue,
+            lastSalesDataKeys: Object.keys(lastSalesData)
+        });
+        
+        // 判断是否有有效的销量数据（排除空值、null、undefined）
+        const hasValidProductSales = productSalesValue !== undefined && 
+                                    productSalesValue !== null && 
+                                    productSalesValue !== '' &&
+                                    productSalesValue.toString().trim() !== '';
+        
+        const hasValidStoreSales = storeSalesValue !== undefined && 
+                                  storeSalesValue !== null && 
+                                  storeSalesValue !== '' &&
+                                  storeSalesValue.toString().trim() !== '';
+        
+        const isMonitoredToday = hasValidProductSales || hasValidStoreSales;
+        
+        console.log(`📊 监控状态结果:`, {
+            productId: product.productId,
+            hasValidProductSales,
+            hasValidStoreSales,
+            isMonitoredToday
+        });
+        
+        if (isMonitoredToday) {
+            const monitorTime = lastSalesData.time || '未知时间';
+            return {
+                text: `今日已监控 ${monitorTime}`,
+                short: '已监控',
+                class: 'monitored-today', 
+                dotClass: 'green',
+                isMonitored: true
+            };
+        } else {
+            return {
+                text: '今日未监控',
+                short: '未监控',
+                class: 'not-monitored',
+                dotClass: 'gray',
+                isMonitored: false
+            };
+        }
+    }
+    
+    /**
+     * 更新底部状态栏
+     */
+    updateFooterStats() {
+        const footerStats = document.getElementById('footerStats');
+        if (!footerStats) return;
+        
+        let monitoredTodayCount = 0;
+        
+        // 统计今日已监控的商品数量（使用统一的判断逻辑）
+        this.productList.forEach(product => {
+            const monitorStatus = this.getMonitorStatus(product);
+            if (monitorStatus.isMonitored) {
+                monitoredTodayCount++;
+            }
+        });
+        
+        const selectedCount = this.selectedProducts.length;
+        const totalCount = this.productList.length;
+        
+        footerStats.innerHTML = `已选择 ${selectedCount} 个商品 | 今日已监控 ${monitoredTodayCount}/${totalCount}`;
     }
 
     /**
@@ -5640,24 +5945,115 @@ class XiaohongshuSidePanel {
             startBtn.disabled = true;
         }
 
+        // 更新底部状态栏
+        this.updateFooterStats();
+        
         console.log(`已选中 ${this.selectedProducts.length} 个商品用于监控`);
+    }
+    
+    /**
+     * 筛选商品列表
+     */
+    filterProducts() {
+        const searchInput = document.getElementById('productSearchInput');
+        const statusFilter = document.getElementById('monitorStatusFilter');
+        const productItems = document.querySelectorAll('.product-item');
+        
+        if (!searchInput || !statusFilter) return;
+        
+        const searchText = searchInput.value.toLowerCase().trim();
+        const statusValue = statusFilter.value;
+        
+        let visibleCount = 0;
+        
+        productItems.forEach(item => {
+            const productIndex = parseInt(item.dataset.index);
+            const product = this.productList[productIndex];
+            const productName = (product.productName || '').toLowerCase();
+            const productId = (product.productId || '').toLowerCase();
+            const isMonitoredToday = item.dataset.monitoredToday === 'true';
+            
+            // 文本搜索匹配（仅搜索商品ID）
+            const textMatch = !searchText || 
+                productId.includes(searchText);
+            
+            // 状态筛选匹配
+            let statusMatch = true;
+            switch(statusValue) {
+                case 'monitored-today':
+                    statusMatch = isMonitoredToday;
+                    break;
+                case 'not-monitored-today':
+                    statusMatch = !isMonitoredToday;
+                    break;
+                case 'all':
+                default:
+                    statusMatch = true;
+                    break;
+            }
+            
+            // 显示或隐藏商品项
+            const shouldShow = textMatch && statusMatch;
+            item.style.display = shouldShow ? 'flex' : 'none';
+            
+            if (shouldShow) {
+                visibleCount++;
+            }
+        });
+        
+        // 更新统计信息
+        const listStats = document.getElementById('listStats');
+        if (visibleCount < this.productList.length) {
+            listStats.innerHTML = `显示 ${visibleCount}/${this.productList.length} 个商品`;
+        } else {
+            listStats.innerHTML = `共 ${this.productList.length} 个商品`;
+        }
+        
+        console.log(`筛选结果: ${visibleCount}/${this.productList.length} 个商品可见`);
+    }
+    
+    /**
+     * 重置筛选条件
+     */
+    resetFilters() {
+        const searchInput = document.getElementById('productSearchInput');
+        const statusFilter = document.getElementById('monitorStatusFilter');
+        
+        if (searchInput) searchInput.value = '';
+        if (statusFilter) statusFilter.value = 'all';
+        
+        this.filterProducts();
+        
+        console.log('已重置所有筛选条件');
     }
 
     /**
-     * 全选商品
+     * 全选商品（仅选择可见商品）
      */
     selectAllProducts() {
         const checkboxes = document.querySelectorAll('#productList input[type="checkbox"]:not(:disabled)');
-        checkboxes.forEach(cb => cb.checked = true);
+        checkboxes.forEach(cb => {
+            // 只选择可见商品的复选框
+            const productItem = cb.closest('.product-item');
+            if (productItem && productItem.style.display !== 'none') {
+                cb.checked = true;
+            }
+        });
         this.updateSelectedProducts();
     }
 
     /**
-     * 全不选
+     * 全不选（仅取消选择可见商品）
      */
     deselectAllProducts() {
         const checkboxes = document.querySelectorAll('#productList input[type="checkbox"]');
-        checkboxes.forEach(cb => cb.checked = false);
+        checkboxes.forEach(cb => {
+            // 只取消选择可见商品的复选框
+            const productItem = cb.closest('.product-item');
+            if (productItem && productItem.style.display !== 'none') {
+                cb.checked = false;
+            }
+        });
         this.updateSelectedProducts();
     }
 

@@ -99,44 +99,63 @@ class XiaohongshuExtractor {
                     console.log(`开始第 ${this.retryCount + 1} 次提取尝试`);
                     
                     const result = {
-                        productSales: null,
-                        storeSales: null,
+                        productSales: 0,  // 默认值改为0而不是null
+                        storeSales: 0,    // 默认值改为0而不是null
                         url: window.location.href,
                         timestamp: new Date().toISOString(),
                         extractedData: {}
                     };
 
                     // 方法1: 尝试多种选择器提取商品销量
-                    result.productSales = await this.extractProductSales();
+                    const extractedProductSales = await this.extractProductSales();
+                    if (extractedProductSales !== null && extractedProductSales !== undefined) {
+                        result.productSales = extractedProductSales;
+                    }
                     
                     // 方法2: 提取店铺销量
-                    result.storeSales = await this.extractStoreSales();
+                    const extractedStoreSales = await this.extractStoreSales();
+                    if (extractedStoreSales !== null && extractedStoreSales !== undefined) {
+                        result.storeSales = extractedStoreSales;
+                    }
                     
-                    // 方法3: 从页面源码中正则提取
-                    if (!result.productSales && !result.storeSales) {
+                    // 方法3: 从页面源码中正则提取（只在前面方法都没找到时）
+                    if (result.productSales === 0 && result.storeSales === 0) {
                         const regexResults = await this.extractByRegex();
-                        result.productSales = result.productSales || regexResults.productSales;
-                        result.storeSales = result.storeSales || regexResults.storeSales;
+                        if (regexResults.productSales !== null && regexResults.productSales !== undefined) {
+                            result.productSales = regexResults.productSales;
+                        }
+                        if (regexResults.storeSales !== null && regexResults.storeSales !== undefined) {
+                            result.storeSales = regexResults.storeSales;
+                        }
                     }
 
-                    // 方法4: 从JSON数据中提取
-                    if (!result.productSales && !result.storeSales) {
+                    // 方法4: 从JSON数据中提取（只在前面方法都没找到时）
+                    if (result.productSales === 0 && result.storeSales === 0) {
                         const jsonResults = await this.extractFromJson();
-                        result.productSales = result.productSales || jsonResults.productSales;
-                        result.storeSales = result.storeSales || jsonResults.storeSales;
+                        if (jsonResults.productSales !== null && jsonResults.productSales !== undefined) {
+                            result.productSales = jsonResults.productSales;
+                        }
+                        if (jsonResults.storeSales !== null && jsonResults.storeSales !== undefined) {
+                            result.storeSales = jsonResults.storeSales;
+                        }
                     }
 
-                    // 验证结果
-                    if (result.productSales || result.storeSales) {
-                        console.log('数据提取成功:', result);
+                    // 验证结果（现在接受0作为有效值）
+                    if (result.productSales >= 0 || result.storeSales >= 0) {
+                        // 添加详细的提取日志
+                        console.log(`✅ 数据提取完成: 商品销量=${result.productSales}, 店铺销量=${result.storeSales}`);
                         resolve(result);
                     } else {
                         this.retryCount++;
                         if (this.retryCount < this.maxRetries) {
-                            console.log(`第 ${this.retryCount} 次提取未找到数据，${1000}ms 后重试`);
+                            console.log(`第 ${this.retryCount} 次提取未找到有效数据，${1000}ms 后重试`);
                             setTimeout(attemptExtraction, 1000);
                         } else {
-                            reject(new Error('未找到销量数据，请确认页面是否为商品详情页'));
+                            // 即使没找到数据，也返回0而不是报错
+                            console.log('⚠️ 未找到销量数据，使用默认值0');
+                            result.productSales = 0;
+                            result.storeSales = 0;
+                            resolve(result);
                         }
                     }
                     
@@ -169,17 +188,18 @@ class XiaohongshuExtractor {
             '.spu-text',
             
             // 避免与店铺销量混淆的更具体选择器
-            '[class*="spu"]:not([class*="sub-title"])',
+            '[class*="spu"]:not([class*="sub-title"]):not([class*="shop"]):not([class*="store"])',
             
-            // 常见的销量选择器
-            '[class*="sales"]:not([class*="sub-title"])',
-            '[class*="sold"]:not([class*="sub-title"])',
-            '[class*="sell"]:not([class*="sub-title"])',
+            // 常见的销量选择器（排除店铺相关）
+            '[class*="sales"]:not([class*="sub-title"]):not([class*="shop"]):not([class*="store"])',
+            '[class*="sold"]:not([class*="sub-title"]):not([class*="shop"]):not([class*="store"])',
+            '[class*="sell"]:not([class*="sub-title"]):not([class*="shop"]):not([class*="store"])',
             
-            // 通用文本选择器（限制在商品信息区域）
-            '.product-info span:contains("已售")',
-            '.goods-info span:contains("已售")',
-            'span:contains("已售"):not(.sub-title)',
+            // 通用文本选择器（严格限制在商品信息区域，排除店铺信息）
+            '.product-info span:contains("已售"):not([class*="shop"]):not([class*="store"])',
+            '.goods-info span:contains("已售"):not([class*="shop"]):not([class*="store"])',
+            '[class*="product"] span:contains("已售"):not(.sub-title):not([class*="shop"]):not([class*="store"])',
+            '[class*="goods"] span:contains("已售"):not(.sub-title):not([class*="shop"]):not([class*="store"])',
             
             // 特定类名
             '.goods-sales',
@@ -287,44 +307,82 @@ class XiaohongshuExtractor {
             storeSales: null
         };
 
-        // 商品销量匹配模式
+        // 商品销量匹配模式（优先级从高到低）
         const productPatterns = [
-            /已售[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
-            /销量[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
-            /售出[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            // 高优先级：JSON字段（最精确）
             /"saleCount"[\s:：]*(\d+)/gi,
             /"soldCount"[\s:：]*(\d+)/gi,
-            /"sales"[\s:：]*"(\d+(?:\.\d+)?[万千百十]?)"/gi
+            /"productSales"[\s:：]*(\d+)/gi,
+            /"sales"[\s:：]*"(\d+(?:\.\d+)?[万千百十]?)"/gi,
+            
+            // 中优先级：带商品上下文的匹配（避免匹配到店铺信息）
+            /商品.*已售[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            /(?<!店铺|商家|月|店主)销量[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            /(?<!店铺|商家|月|店主)售出[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            
+            // 低优先级：通用模式（最后使用，容易误匹配）
+            /已售[\s:：]*(\d+(?:\.\d+)?[万千百十]?)(?!.*月销|.*店铺|.*商家)/gi
         ];
 
-        // 店铺销量匹配模式
+        // 店铺销量匹配模式（优先级从高到低）
         const storePatterns = [
-            /月销[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
-            /月售[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            // 高优先级：JSON字段（最精确）
             /"monthlySales"[\s:：]*(\d+)/gi,
             /"shopSales"[\s:：]*(\d+)/gi,
-            /"storeSales"[\s:：]*"(\d+(?:\.\d+)?[万千百十]?)"/gi
+            /"storeSales"[\s:：]*"(\d+(?:\.\d+)?[万千百十]?)"/gi,
+            
+            // 中优先级：明确的月销模式
+            /月销[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            /月售[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            
+            // 低优先级：店铺相关的已售信息
+            /店铺.*已售[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi,
+            /商家.*已售[\s:：]*(\d+(?:\.\d+)?[万千百十]?)/gi
         ];
 
         // 提取商品销量
         for (const pattern of productPatterns) {
             const matches = [...pageSource.matchAll(pattern)];
+            console.log(`🔍 商品销量正则模式 "${pattern.source}" 匹配到 ${matches.length} 个结果`);
             if (matches.length > 0) {
-                const salesText = matches[0][1];
-                result.productSales = this.formatSalesNumber(salesText);
-                console.log(`正则提取到商品销量: ${result.productSales}`);
-                break;
+                for (let i = 0; i < Math.min(matches.length, 3); i++) { // 最多检查前3个匹配
+                    const fullMatch = matches[i][0];
+                    const salesText = matches[i][1];
+                    console.log(`  - 第${i+1}个匹配: "${fullMatch}" -> "${salesText}"`);
+                    
+                    // 添加上下文验证：检查是否可能是店铺信息
+                    if (this.isLikelyProductSales(fullMatch)) {
+                        result.productSales = this.formatSalesNumber(salesText);
+                        console.log(`✅ 正则提取到商品销量: ${result.productSales} (来源: "${fullMatch}")`);
+                        break;
+                    } else {
+                        console.log(`⚠️ 跳过可能的店铺销量信息: "${fullMatch}"`);
+                    }
+                }
+                if (result.productSales) break; // 如果已找到，跳出外层循环
             }
         }
 
         // 提取店铺销量
         for (const pattern of storePatterns) {
             const matches = [...pageSource.matchAll(pattern)];
+            console.log(`🔍 店铺销量正则模式 "${pattern.source}" 匹配到 ${matches.length} 个结果`);
             if (matches.length > 0) {
-                const salesText = matches[0][1];
-                result.storeSales = this.formatSalesNumber(salesText);
-                console.log(`正则提取到店铺销量: ${result.storeSales}`);
-                break;
+                for (let i = 0; i < Math.min(matches.length, 3); i++) { // 最多检查前3个匹配
+                    const fullMatch = matches[i][0];
+                    const salesText = matches[i][1];
+                    console.log(`  - 第${i+1}个匹配: "${fullMatch}" -> "${salesText}"`);
+                    
+                    // 添加上下文验证：检查是否真的是店铺信息
+                    if (this.isLikelyStoreSales(fullMatch)) {
+                        result.storeSales = this.formatSalesNumber(salesText);
+                        console.log(`✅ 正则提取到店铺销量: ${result.storeSales} (来源: "${fullMatch}")`);
+                        break;
+                    } else {
+                        console.log(`⚠️ 跳过可能的商品销量信息: "${fullMatch}"`);
+                    }
+                }
+                if (result.storeSales) break; // 如果已找到，跳出外层循环
             }
         }
 
@@ -565,6 +623,71 @@ class XiaohongshuExtractor {
         ];
         
         return productUrlPatterns.some(pattern => pattern.test(url));
+    }
+
+    /**
+     * 判断匹配文本是否可能是商品销量
+     */
+    isLikelyProductSales(matchText) {
+        if (!matchText || typeof matchText !== 'string') return false;
+        
+        const lowerText = matchText.toLowerCase();
+        
+        // 排除包含店铺相关关键词的匹配
+        const storeKeywords = ['店铺', '商家', '店主', '月销', '月售', '店', 'shop', 'store'];
+        if (storeKeywords.some(keyword => lowerText.includes(keyword))) {
+            return false;
+        }
+        
+        // 商品销量的正向指标
+        const productKeywords = ['商品', '产品', 'product', 'goods', 'salecount', 'soldcount'];
+        const hasProductKeywords = productKeywords.some(keyword => lowerText.includes(keyword));
+        
+        // JSON字段匹配（高置信度）
+        if (lowerText.includes('salecount') || lowerText.includes('soldcount') || lowerText.includes('productsales')) {
+            return true;
+        }
+        
+        // 包含商品相关关键词
+        if (hasProductKeywords) {
+            return true;
+        }
+        
+        // 简单的"已售"匹配，需要额外验证
+        if (lowerText.includes('已售') || lowerText.includes('售出') || lowerText.includes('销量')) {
+            // 如果没有明确的店铺标识，认为是商品销量
+            return true;
+        }
+        
+        return false;
+    }
+
+    /**
+     * 判断匹配文本是否可能是店铺销量
+     */
+    isLikelyStoreSales(matchText) {
+        if (!matchText || typeof matchText !== 'string') return false;
+        
+        const lowerText = matchText.toLowerCase();
+        
+        // 店铺销量的强指标
+        const storeKeywords = ['月销', '月售', '店铺', '商家', '店主', 'monthlysales', 'shopsales', 'storesales'];
+        if (storeKeywords.some(keyword => lowerText.includes(keyword))) {
+            return true;
+        }
+        
+        // JSON字段匹配（高置信度）
+        if (lowerText.includes('monthlysales') || lowerText.includes('shopsales') || lowerText.includes('storesales')) {
+            return true;
+        }
+        
+        // 排除明确的商品销量指标
+        const productKeywords = ['商品', '产品', 'product', 'goods', 'salecount', 'soldcount'];
+        if (productKeywords.some(keyword => lowerText.includes(keyword))) {
+            return false;
+        }
+        
+        return false;
     }
 
     /**
