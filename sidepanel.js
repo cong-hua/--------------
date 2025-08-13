@@ -760,19 +760,44 @@ class FeishuAPI {
                 });
 
                 const data = await response.json();
+                console.log('📡 API响应数据:', {
+                    code: data.code,
+                    msg: data.msg,
+                    hasData: !!data.data,
+                    hasItems: data.data ? !!data.data.items : false,
+                    itemsType: data.data ? typeof data.data.items : 'no data',
+                    itemsLength: data.data && Array.isArray(data.data.items) ? data.data.items.length : 'N/A'
+                });
                 
                 if (data.code === 0) {
-                    data.data.items.forEach(record => {
-                        const productId = FeishuAPI.extractFieldValue(record.fields[productIdField]);
-                        if (productId) {
-                            existingIds.add(productId);
-                        }
-                    });
+                    // API调用成功
+                    if (data.data && Array.isArray(data.data.items)) {
+                        // 正常情况：有数据且格式正确
+                        data.data.items.forEach(record => {
+                            const productId = FeishuAPI.extractFieldValue(record.fields[productIdField]);
+                            if (productId) {
+                                existingIds.add(productId);
+                            }
+                        });
 
-                    hasMore = data.data.has_more;
-                    pageToken = data.data.page_token || '';
+                        hasMore = data.data.has_more;
+                        pageToken = data.data.page_token || '';
+                    } else if (data.data && data.data.items === undefined) {
+                        // 可能是空表格或新表格
+                        console.log('⚠️ 表格可能为空或没有记录');
+                        hasMore = false; // 结束分页循环
+                    } else if (!data.data) {
+                        // data为null，可能是新建的表格
+                        console.log('⚠️ API返回的data为空，可能是新建的表格');
+                        hasMore = false; // 结束分页循环
+                    } else {
+                        // data.data.items不是数组，可能是其他格式
+                        console.log('⚠️ 意外的数据格式:', data.data);
+                        hasMore = false; // 结束分页循环
+                    }
                 } else {
-                    throw new Error(`获取现有记录失败: ${data.msg}`);
+                    // API调用失败
+                    throw new Error(`飞书API调用失败 (code: ${data.code}): ${data.msg || '未知错误'}`);
                 }
             }
 
@@ -814,29 +839,38 @@ class FeishuAPI {
                 console.log(`📊 API响应:`, data);
                 
                 if (data.code === 0) {
-                    data.data.items.forEach(record => {
-                        const product = {
-                            recordId: record.record_id,
-                            productId: FeishuAPI.extractFieldValue(record.fields['商品ID']),
-                            productName: FeishuAPI.extractFieldValue(record.fields['商品名称']),
-                            productUrl: FeishuAPI.extractFieldValue(record.fields['商品链接']),
-                            currentProductSales: FeishuAPI.extractFieldValue(record.fields['商品销量']),
-                            currentStoreSales: FeishuAPI.extractFieldValue(record.fields['店铺销量']),
-                            lastMonitorTime: FeishuAPI.extractFieldValue(record.fields['采集时间']),
-                            // 获取最新的销量字段（时间序列字段）
-                            latestSalesData: this.extractLatestSalesData(record.fields)
-                        };
+                    // API调用成功
+                    if (data.data && Array.isArray(data.data.items)) {
+                        // 正常情况：有数据且格式正确
+                        data.data.items.forEach(record => {
+                            const product = {
+                                recordId: record.record_id,
+                                productId: FeishuAPI.extractFieldValue(record.fields['商品ID']),
+                                productName: FeishuAPI.extractFieldValue(record.fields['商品名称']),
+                                productUrl: FeishuAPI.extractFieldValue(record.fields['商品链接']),
+                                currentProductSales: FeishuAPI.extractFieldValue(record.fields['商品销量']),
+                                currentStoreSales: FeishuAPI.extractFieldValue(record.fields['店铺销量']),
+                                lastMonitorTime: FeishuAPI.extractFieldValue(record.fields['采集时间']),
+                                // 获取最新的销量字段（时间序列字段）
+                                latestSalesData: this.extractLatestSalesData(record.fields)
+                            };
 
-                        // 只有商品ID或商品链接存在的才加入列表
-                        if (product.productId || product.productUrl) {
-                            products.push(product);
-                        }
-                    });
+                            // 只有商品ID或商品链接存在的才加入列表
+                            if (product.productId || product.productUrl) {
+                                products.push(product);
+                            }
+                        });
 
-                    hasMore = data.data.has_more;
-                    pageToken = data.data.page_token || '';
+                        hasMore = data.data.has_more;
+                        pageToken = data.data.page_token || '';
+                    } else {
+                        // 表格为空或数据结构异常，但这不是错误
+                        console.log('⚠️ 表格为空或数据格式异常，结束获取');
+                        hasMore = false; // 结束分页循环
+                    }
                 } else {
-                    throw new Error(`获取商品列表失败: [${data.code}] ${data.msg}`);
+                    // API调用失败
+                    throw new Error(`飞书API调用失败 (code: ${data.code}): ${data.msg || '未知错误'}`);
                 }
             }
 
@@ -1073,8 +1107,10 @@ class FeishuAPI {
         console.log('📝 开始映射Excel行数据:', {
             原始字段数量: Object.keys(excelRow).length,
             字段名列表: Object.keys(excelRow),
+            商品销量原始值: excelRow['商品销量'],
+            销量原始值: excelRow['销量'],
             样本数据: Object.fromEntries(
-                Object.entries(excelRow).slice(0, 3).map(([k, v]) => [
+                Object.entries(excelRow).slice(0, 5).map(([k, v]) => [
                     k, typeof v === 'string' && v.length > 30 ? v.substring(0, 27) + '...' : v
                 ])
             )
@@ -1160,25 +1196,48 @@ class FeishuAPI {
         // 商品销量 - 数字类型 (仅处理纯数字，描述性销量放到其他字段)
         if (excelRow['商品销量'] || excelRow['销量']) {
             const salesValue = excelRow['商品销量'] || excelRow['销量'];
-            // 只有当数据是纯数字或可转换为数字时才处理
-            if (typeof salesValue === 'number') {
+            
+            // 处理空值和无效值
+            if (salesValue === null || salesValue === undefined || salesValue === '') {
+                console.log('⚠️ 商品销量为空，跳过处理');
+            } else if (typeof salesValue === 'number') {
+                // 直接是数字类型
                 record['商品销量'] = Math.round(salesValue);
                 console.log('✅ 映射商品销量 (数字):', record['商品销量']);
             } else {
-                // 尝试从文本中提取数字
-                const salesStr = String(salesValue).replace(/[+人购买万千,\s]/g, '');
-                let salesNum = parseFloat(salesStr);
+                // 处理字符串类型（包括数字字符串）
+                const originalStr = String(salesValue).trim();
+                console.log('🔍 处理销量文本:', originalStr);
+                
+                // 先尝试直接转换（处理纯数字字符串）
+                let salesNum = parseFloat(originalStr);
                 
                 if (!isNaN(salesNum) && salesNum >= 0) {
                     // 处理万、千等单位
-                    const originalStr = String(salesValue);
                     if (originalStr.includes('万')) {
                         salesNum = salesNum * 10000;
                     } else if (originalStr.includes('千')) {
                         salesNum = salesNum * 1000;
                     }
                     record['商品销量'] = Math.round(salesNum);
-                    console.log('✅ 映射商品销量 (数字，从文本转换):', record['商品销量'], '原始:', salesValue);
+                    console.log('✅ 映射商品销量 (从文本转换):', record['商品销量'], '原始:', salesValue);
+                } else {
+                    // 如果直接转换失败，尝试清理文本后再转换
+                    const cleanStr = originalStr.replace(/[+人购买万千,\s]/g, '');
+                    salesNum = parseFloat(cleanStr);
+                    
+                    if (!isNaN(salesNum) && salesNum >= 0) {
+                        // 处理万、千等单位
+                        if (originalStr.includes('万')) {
+                            salesNum = salesNum * 10000;
+                        } else if (originalStr.includes('千')) {
+                            salesNum = salesNum * 1000;
+                        }
+                        record['商品销量'] = Math.round(salesNum);
+                        console.log('✅ 映射商品销量 (清理后转换):', record['商品销量'], '原始:', salesValue);
+                    } else {
+                        console.log('⚠️ 无法转换商品销量:', salesValue, '跳过处理');
+                    }
                 }
             }
         }
@@ -1186,25 +1245,48 @@ class FeishuAPI {
         // 店铺销量 - 数字类型
         if (excelRow['店铺销量'] && String(excelRow['店铺销量']).trim() !== 'none') {
             const storeSalesValue = excelRow['店铺销量'];
-            // 只有当数据是纯数字或可转换为数字时才处理
-            if (typeof storeSalesValue === 'number') {
+            
+            // 处理空值和无效值
+            if (storeSalesValue === null || storeSalesValue === undefined || storeSalesValue === '') {
+                console.log('⚠️ 店铺销量为空，跳过处理');
+            } else if (typeof storeSalesValue === 'number') {
+                // 直接是数字类型
                 record['店铺销量'] = Math.round(storeSalesValue);
                 console.log('✅ 映射店铺销量 (数字):', record['店铺销量']);
             } else {
-                // 尝试从文本中提取数字
-                const storeSalesStr = String(storeSalesValue).replace(/[+人购买万千,\s]/g, '');
-                let storeSalesNum = parseFloat(storeSalesStr);
+                // 处理字符串类型（包括数字字符串）
+                const originalStr = String(storeSalesValue).trim();
+                console.log('🔍 处理店铺销量文本:', originalStr);
+                
+                // 先尝试直接转换（处理纯数字字符串）
+                let storeSalesNum = parseFloat(originalStr);
                 
                 if (!isNaN(storeSalesNum) && storeSalesNum >= 0) {
                     // 处理万、千等单位
-                    const originalStr = String(storeSalesValue);
                     if (originalStr.includes('万')) {
                         storeSalesNum = storeSalesNum * 10000;
                     } else if (originalStr.includes('千')) {
                         storeSalesNum = storeSalesNum * 1000;
                     }
                     record['店铺销量'] = Math.round(storeSalesNum);
-                    console.log('✅ 映射店铺销量 (数字，从文本转换):', record['店铺销量'], '原始:', storeSalesValue);
+                    console.log('✅ 映射店铺销量 (从文本转换):', record['店铺销量'], '原始:', storeSalesValue);
+                } else {
+                    // 如果直接转换失败，尝试清理文本后再转换
+                    const cleanStr = originalStr.replace(/[+人购买万千,\s]/g, '');
+                    storeSalesNum = parseFloat(cleanStr);
+                    
+                    if (!isNaN(storeSalesNum) && storeSalesNum >= 0) {
+                        // 处理万、千等单位
+                        if (originalStr.includes('万')) {
+                            storeSalesNum = storeSalesNum * 10000;
+                        } else if (originalStr.includes('千')) {
+                            storeSalesNum = storeSalesNum * 1000;
+                        }
+                        record['店铺销量'] = Math.round(storeSalesNum);
+                        console.log('✅ 映射店铺销量 (清理后转换):', record['店铺销量'], '原始:', storeSalesValue);
+                    } else {
+                        console.log('⚠️ 无法转换店铺销量:', storeSalesValue, '跳过处理');
+                    }
                 }
             }
         }
@@ -1331,6 +1413,18 @@ class FeishuAPI {
         } else {
             console.log('✅ 所有字段类型正确匹配飞书多维表格要求');
         }
+        
+        // 🔍 最终映射结果调试
+        console.log('📋 最终映射结果:', {
+            字段总数: Object.keys(record).length,
+            商品销量字段: record['商品销量'],
+            商品销量类型: typeof record['商品销量'],
+            商品销量是否存在: '商品销量' in record,
+            包含的字段: Object.keys(record),
+            前5个字段值: Object.fromEntries(
+                Object.entries(record).slice(0, 5).map(([k, v]) => [k, v])
+            )
+        });
         
         return record;
     }
@@ -1492,13 +1586,30 @@ class FeishuAPI {
                     const requestBody = {
                         records: batch.map(record => ({ fields: record }))
                     };
+                    
+                    // 🔍 特别检查商品销量字段
+                    const salesDebugInfo = [];
+                    requestBody.records.forEach((record, index) => {
+                        const salesValue = record.fields['商品销量'];
+                        salesDebugInfo.push({
+                            记录: index + 1,
+                            商品销量值: salesValue,
+                            类型: typeof salesValue,
+                            是否为数字: typeof salesValue === 'number',
+                            值是否有效: salesValue !== null && salesValue !== undefined
+                        });
+                    });
+                    
+                    console.log(`🔍 批次 ${batchNum} 商品销量字段调试信息:`, salesDebugInfo);
+                    
                     console.log(`📤 批次 ${batchNum} 请求体结构:`, {
                         recordsCount: requestBody.records.length,
                         sampleRecord: requestBody.records[0] ? {
                             fieldsCount: Object.keys(requestBody.records[0].fields).length,
                             fieldNames: Object.keys(requestBody.records[0].fields),
+                            商品销量字段值: requestBody.records[0].fields['商品销量'],
                             sampleFieldValues: Object.fromEntries(
-                                Object.entries(requestBody.records[0].fields).slice(0, 3).map(([k, v]) => [
+                                Object.entries(requestBody.records[0].fields).slice(0, 5).map(([k, v]) => [
                                     k, 
                                     typeof v === 'string' && v.length > 30 ? v.substring(0, 27) + '...' : v
                                 ])
@@ -1678,6 +1789,80 @@ class FeishuAPI {
     }
 
     // ===================== 时间序列数据存储功能 =====================
+
+    /**
+     * 确保基本字段存在（商品销量、店铺销量等基础字段）
+     */
+    async ensureBasicFields(appId, appSecret, appToken, tableId) {
+        try {
+            console.log('🔧 确保基本字段存在...');
+            
+            // 获取现有字段列表
+            const existingFields = await this.getTableFields(appId, appSecret, appToken, tableId);
+            console.log('📋 现有字段列表:', existingFields.map(f => f.field_name));
+            
+            const fieldsToCreate = [];
+            
+            // 检查基本的商品销量字段
+            if (!existingFields.some(field => field.field_name === '商品销量')) {
+                fieldsToCreate.push({
+                    field_name: '商品销量',
+                    type: 2, // 数字类型
+                    ui_type: "Number",
+                    property: {
+                        formatter: "0"
+                    },
+                    description: {
+                        text: '商品销量（基础字段）',
+                        disable_sync: true
+                    }
+                });
+                console.log('⚠️ 缺少基本的"商品销量"字段，将创建');
+            } else {
+                console.log('✅ "商品销量"字段已存在');
+            }
+            
+            // 检查基本的店铺销量字段
+            if (!existingFields.some(field => field.field_name === '店铺销量')) {
+                fieldsToCreate.push({
+                    field_name: '店铺销量',
+                    type: 2, // 数字类型
+                    ui_type: "Number",
+                    property: {
+                        formatter: "0"
+                    },
+                    description: {
+                        text: '店铺销量（基础字段）',
+                        disable_sync: true
+                    }
+                });
+                console.log('⚠️ 缺少基本的"店铺销量"字段，将创建');
+            } else {
+                console.log('✅ "店铺销量"字段已存在');
+            }
+
+            if (fieldsToCreate.length > 0) {
+                console.log(`📝 需要创建 ${fieldsToCreate.length} 个基本字段:`, fieldsToCreate.map(f => f.field_name));
+                
+                for (const fieldDef of fieldsToCreate) {
+                    try {
+                        await this.createTableField(appId, appSecret, appToken, tableId, fieldDef);
+                        console.log(`✅ 基本字段"${fieldDef.field_name}"创建成功`);
+                    } catch (error) {
+                        console.error(`❌ 创建基本字段"${fieldDef.field_name}"失败:`, error);
+                        throw error;
+                    }
+                }
+            } else {
+                console.log('✅ 所有基本字段都已存在');
+            }
+            
+            return { success: true, fieldsCreated: fieldsToCreate.length };
+        } catch (error) {
+            console.error('❌ 确保基本字段存在失败:', error);
+            throw error;
+        }
+    }
 
     /**
      * 确保时间序列字段存在（如不存在则创建）
@@ -2516,6 +2701,11 @@ class ExcelProcessor {
             const headers = jsonData[0];
             console.log('解析到的表头:', headers);
             
+            // 检查表头是否有效
+            if (!headers || !Array.isArray(headers) || headers.length === 0) {
+                throw new Error('Excel文件表头格式错误或为空');
+            }
+            
             // 转换为对象数组，直接使用Excel中的列名
             const results = [];
             for (let i = 1; i < jsonData.length; i++) {
@@ -2574,9 +2764,18 @@ class ExcelProcessor {
      * 验证数据（简化版本，提高上传成功率）
      */
     validateData(data) {
-        console.log('开始数据验证，数据量:', data.length);
+        console.log('开始数据验证，数据类型:', typeof data, '数据量:', data?.length || '未知');
         
-        if (!Array.isArray(data) || data.length === 0) {
+        // 增强的数据检查
+        if (!data) {
+            throw new Error('数据为null或undefined');
+        }
+        
+        if (!Array.isArray(data)) {
+            throw new Error(`数据格式错误：期望数组，实际为${typeof data}`);
+        }
+        
+        if (data.length === 0) {
             throw new Error('Excel文件中没有找到有效数据');
         }
 
@@ -4639,7 +4838,16 @@ class XiaohongshuSidePanel {
                 错误数量: parseResult.errors?.length || 0
             });
             
-            if (parseResult.valid === 0) {
+            // 检查解析结果的完整性
+            if (!parseResult || !parseResult.records) {
+                throw new Error('Excel文件解析失败：无法获取数据记录');
+            }
+            
+            if (!Array.isArray(parseResult.records)) {
+                throw new Error('Excel文件解析失败：数据格式异常');
+            }
+            
+            if (parseResult.valid === 0 || parseResult.records.length === 0) {
                 throw new Error('Excel文件中没有有效数据');
             }
 
@@ -4650,6 +4858,8 @@ class XiaohongshuSidePanel {
             const validationWarnings = [];
             
             console.log('🔄 开始数据映射和验证...');
+            console.log('📝 待处理记录数量:', parseResult.records.length);
+            
             for (let i = 0; i < parseResult.records.length; i++) {
                 const record = parseResult.records[i];
                 console.log(`📝 处理第 ${i + 1} 条记录 / ${parseResult.records.length}`);
@@ -4684,9 +4894,21 @@ class XiaohongshuSidePanel {
                 throw new Error('没有有效的数据可以上传:\n' + validationErrors.slice(0, 5).join('\n'));
             }
 
+            // 2.5. 确保飞书表格中存在基本字段
+            this.showUploadProgress(45, '检查并创建必要的表格字段...');
+            const { appId, appSecret, appToken, tableId } = this.feishuConfig;
+            
+            try {
+                console.log('🔧 确保基本字段存在（商品销量、店铺销量等）...');
+                await this.feishuAPI.ensureBasicFields(appId, appSecret, appToken, tableId);
+                console.log('✅ 基本字段检查完成');
+            } catch (error) {
+                console.error('❌ 创建基本字段失败:', error);
+                throw new Error(`创建必要字段失败: ${error.message}`);
+            }
+
             // 3. 获取现有记录用于去重
             this.showUploadProgress(50, '检查重复记录...');
-            const { appId, appSecret, appToken, tableId } = this.feishuConfig;
             const existingIds = await this.feishuAPI.getExistingRecords(appId, appSecret, appToken, tableId);
 
             // 4. 过滤重复记录
