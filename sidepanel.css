@@ -1241,6 +1241,19 @@ body {
     font-weight: 600;
 }
 
+.label-optional {
+    color: var(--text-muted);
+    font-size: 0.85em;
+    font-weight: normal;
+}
+
+.form-help {
+    margin-top: var(--spacing-xs);
+    font-size: 0.8em;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+
 .input-wrapper {
     position: relative;
     display: flex;

@@ -239,7 +239,7 @@ class BatchInputAdapter {
      * 智能创建/更新处理器 - 根据真实商品ID决定创建还是更新
      */
     static async processExtractedResults(batchResults, feishuAPI, feishuConfig) {
-        const { appId, appSecret, appToken, tableId } = feishuConfig;
+        const { appId, appSecret, appToken, tableId, viewId } = feishuConfig;
         
         console.log('🔍 开始智能创建/更新处理...', {
             总提取结果数: batchResults.length,
@@ -431,7 +431,7 @@ class BatchInputAdapter {
         })));
         
         // 2. 获取飞书表格中的现有记录
-        const existingRecords = await feishuAPI.getProductList(appId, appSecret, appToken, tableId);
+        const existingRecords = await feishuAPI.getProductList(appId, appSecret, appToken, tableId, viewId);
         const existingProductIds = new Set(
             existingRecords.products?.map(p => p.productId).filter(id => id) || []
         );
@@ -563,7 +563,7 @@ class BatchInputAdapter {
      * 更新现有记录
      */
     static async updateExistingRecords(toUpdate, feishuAPI, feishuConfig) {
-        const { appId, appSecret, appToken, tableId } = feishuConfig;
+        const { appId, appSecret, appToken, tableId, viewId } = feishuConfig;
         
         // 使用现有的时间序列更新逻辑
         const mockResults = toUpdate.map(item => ({
@@ -579,7 +579,7 @@ class BatchInputAdapter {
         
         // 调用现有的批量更新时间序列数据方法
         const updateResult = await feishuAPI.batchUpdateTimeSeriesData(
-            appId, appSecret, appToken, tableId, mockResults
+            appId, appSecret, appToken, tableId, mockResults, null, viewId
         );
         
         return {
@@ -601,6 +601,47 @@ class FeishuAPI {
         // 并发控制相关属性
         this.updateQueue = new Map();  // 记录正在更新的recordId
         this.batchDelay = 1000;        // 批次间延迟（毫秒）
+    }
+
+    /**
+     * 构建查询记录的URL，支持可选的视图ID参数
+     * @param {string} appToken - 应用token
+     * @param {string} tableId - 表格ID
+     * @param {string} viewId - 视图ID（可选）
+     * @returns {URL} - 构建好的URL对象
+     */
+    buildRecordsUrl(appToken, tableId, viewId = null) {
+        const url = new URL(`https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records`);
+        if (viewId && viewId.trim() !== '') {
+            url.searchParams.set('view_id', viewId.trim());
+            console.log(`🔍 使用指定视图: ${viewId}`);
+        } else {
+            console.log('🔍 使用默认视图');
+        }
+        return url;
+    }
+
+    /**
+     * 验证视图ID格式
+     * @param {string} viewId - 视图ID
+     * @returns {Object} - 验证结果 {valid: boolean, message: string}
+     */
+    validateViewId(viewId) {
+        if (!viewId || viewId.trim() === '') {
+            return { valid: true, message: '使用默认视图' };
+        }
+        
+        const trimmedViewId = viewId.trim();
+        const pattern = /^vew[a-zA-Z0-9]+$/;
+        
+        if (pattern.test(trimmedViewId)) {
+            return { valid: true, message: '视图ID格式正确' };
+        } else {
+            return { 
+                valid: false, 
+                message: '视图ID格式无效，应以"vew"开头，后跟字母和数字' 
+            };
+        }
     }
 
     /**
@@ -686,11 +727,14 @@ class FeishuAPI {
     /**
      * 测试连接并获取字段列表
      */
-    async testConnection(appId, appSecret, appToken, tableId) {
+    async testConnection(appId, appSecret, appToken, tableId, viewId = null) {
         try {
             console.log('🔍 开始测试飞书连接...');
             console.log('📋 App Token:', appToken ? `${appToken.substring(0, 12)}...` : '未提供');
             console.log('📋 Table ID:', tableId ? `${tableId.substring(0, 12)}...` : '未提供');
+            if (viewId) {
+                console.log('📋 View ID:', viewId ? `${viewId.substring(0, 12)}...` : '未提供');
+            }
             
             const token = await this.ensureValidToken(appId, appSecret);
             console.log('✅ Token验证成功');
@@ -737,7 +781,7 @@ class FeishuAPI {
     /**
      * 获取现有记录的商品ID列表
      */
-    async getExistingRecords(appId, appSecret, appToken, tableId, productIdField = '商品ID') {
+    async getExistingRecords(appId, appSecret, appToken, tableId, productIdField = '商品ID', viewId = null) {
         try {
             const token = await this.ensureValidToken(appId, appSecret);
             const existingIds = new Set();
@@ -745,7 +789,7 @@ class FeishuAPI {
             let pageToken = '';
 
             while (hasMore) {
-                const url = new URL(`https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records`);
+                const url = this.buildRecordsUrl(appToken, tableId, viewId);
                 url.searchParams.set('page_size', '500');
                 if (pageToken) {
                     url.searchParams.set('page_token', pageToken);
@@ -811,16 +855,19 @@ class FeishuAPI {
     /**
      * 获取商品列表用于批量监控
      */
-    async getProductList(appId, appSecret, appToken, tableId) {
+    async getProductList(appId, appSecret, appToken, tableId, viewId = null) {
         try {
             console.log('🔍 开始获取商品列表...');
+            if (viewId) {
+                console.log(`🎯 使用指定视图: ${viewId}`);
+            }
             const token = await this.ensureValidToken(appId, appSecret);
             const products = [];
             let hasMore = true;
             let pageToken = '';
 
             while (hasMore) {
-                const url = new URL(`https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records`);
+                const url = this.buildRecordsUrl(appToken, tableId, viewId);
                 url.searchParams.set('page_size', '500');
                 if (pageToken) {
                     url.searchParams.set('page_token', pageToken);
@@ -1900,7 +1947,7 @@ class FeishuAPI {
     /**
      * 批量更新时间序列数据（简化版：基于API结果判断成功）
      */
-    async batchUpdateTimeSeriesData(appId, appSecret, appToken, tableId, monitorResults, date = null) {
+    async batchUpdateTimeSeriesData(appId, appSecret, appToken, tableId, monitorResults, date = null, viewId = null) {
         try {
             const dateStr = date || this.getCurrentDateString();
             console.log(`📅 开始批量更新时间序列数据: ${dateStr}`);
@@ -1918,7 +1965,7 @@ class FeishuAPI {
             
             // 2. 获取现有记录，用于匹配和更新
             console.log('📊 获取现有记录中...');
-            const existingRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId);
+            const existingRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId, viewId);
             console.log(`📊 获取到现有记录数量: ${existingRecords.length}`);
             if (existingRecords.length > 0) {
                 console.log(`📋 现有记录商品ID列表:`, existingRecords.slice(0, 5).map(r => r.fields['商品ID']).join(', ') + (existingRecords.length > 5 ? '...' : ''));
@@ -2112,7 +2159,7 @@ class FeishuAPI {
     /**
      * 验证时间序列更新结果（修复版：使用getAllRecordsWithIds避免search API问题）
      */
-    async verifyTimeSeriesUpdate(appId, appSecret, appToken, tableId, expectedProductIds, productSalesField, storeSalesField) {
+    async verifyTimeSeriesUpdate(appId, appSecret, appToken, tableId, expectedProductIds, productSalesField, storeSalesField, viewId = null) {
         const result = {
             successIds: [],
             failedIds: [],
@@ -2132,7 +2179,7 @@ class FeishuAPI {
             console.log(`🔧 验证字段: ${productSalesField}, ${storeSalesField}`);
             
             // 使用现有的可靠方法获取所有记录（避免search API的400错误）
-            const allRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId);
+            const allRecords = await this.getAllRecordsWithIds(appId, appSecret, appToken, tableId, viewId);
             console.log(`📊 获取到所有记录数量: ${allRecords.length}`);
             
             // 🎯 Sprint 2: 优化字段提取逻辑 - 创建商品ID到记录的映射，提高查找效率
@@ -2346,14 +2393,14 @@ class FeishuAPI {
     /**
      * 获取所有记录（包含record_id）
      */
-    async getAllRecordsWithIds(appId, appSecret, appToken, tableId) {
+    async getAllRecordsWithIds(appId, appSecret, appToken, tableId, viewId = null) {
         const token = await this.ensureValidToken(appId, appSecret);
         const records = [];
         let hasMore = true;
         let pageToken = '';
 
         while (hasMore) {
-            const url = new URL(`https://open.feishu.cn/open-apis/bitable/v1/apps/${appToken}/tables/${tableId}/records`);
+            const url = this.buildRecordsUrl(appToken, tableId, viewId);
             url.searchParams.set('page_size', '500');
             if (pageToken) {
                 url.searchParams.set('page_token', pageToken);
@@ -3806,11 +3853,23 @@ class XiaohongshuSidePanel {
         // 检查当前标签页是否为小红书页面
         this.checkCurrentPage();
         
-        // 🔧 新增：初始化状态管理器和检查待恢复任务
+        // 🔧 初始化状态管理器
         this.stateManager = new StateManager();
-        await this.checkPendingTasks();
         
-        console.log('小红书数据监控助手已启动');
+        // 新增：页面关闭时的紧急保存
+        this.setupEmergencyHandlers();
+        
+        console.log('小红书数据监控助手已启动 (修复版本 - 按钮事件绑定已优化)');
+        
+        // 🔧 延迟检查待恢复任务，确保完全初始化后再执行
+        setTimeout(async () => {
+            try {
+                await this.checkPendingTasks();
+                console.log('✅ 任务恢复检查完成');
+            } catch (error) {
+                console.error('❌ 延迟任务检查失败:', error);
+            }
+        }, 100);
     }
 
     /**
@@ -3939,7 +3998,7 @@ class XiaohongshuSidePanel {
         recoveryDiv.innerHTML = `
             <div class="recovery-header">
                 <h3>🔄 发现未完成的任务</h3>
-                <button class="recovery-close" onclick="this.parentElement.parentElement.remove()">✕</button>
+                <button class="recovery-close">✕</button>
             </div>
             <div class="recovery-content">
                 <div class="task-info">
@@ -3951,10 +4010,10 @@ class XiaohongshuSidePanel {
                     ${taskStats.errorCount > 0 ? `<p><strong>错误数:</strong> ${taskStats.errorCount} 条</p>` : ''}
                 </div>
                 <div class="recovery-actions">
-                    <button class="btn-resume" onclick="window.sidepanelManager.resumeTask('${taskStats.taskId}')">
+                    <button class="btn-resume" data-task-id="${taskStats.taskId}">
                         ▶️ 继续任务
                     </button>
-                    <button class="btn-abandon" onclick="window.sidepanelManager.abandonTask('${taskStats.taskId}')">
+                    <button class="btn-abandon" data-task-id="${taskStats.taskId}">
                         🗑️ 放弃任务
                     </button>
                 </div>
@@ -3965,7 +4024,76 @@ class XiaohongshuSidePanel {
         const container = document.querySelector('.container') || document.body;
         container.insertBefore(recoveryDiv, container.firstChild);
         
+        // 绑定事件 - 使用安全的事件绑定方式
+        const resumeBtn = recoveryDiv.querySelector('.btn-resume');
+        const abandonBtn = recoveryDiv.querySelector('.btn-abandon');
+        const closeBtn = recoveryDiv.querySelector('.recovery-close');
+        
+        if (resumeBtn) {
+            resumeBtn.addEventListener('click', () => {
+                const taskId = resumeBtn.getAttribute('data-task-id');
+                this.safeResumeTask(taskId);
+            });
+        }
+        
+        if (abandonBtn) {
+            abandonBtn.addEventListener('click', () => {
+                const taskId = abandonBtn.getAttribute('data-task-id');
+                this.safeAbandonTask(taskId);
+            });
+        }
+        
+        if (closeBtn) {
+            closeBtn.addEventListener('click', () => {
+                recoveryDiv.remove();
+            });
+        }
+        
         console.log('📱 任务恢复界面已显示');
+    }
+
+    /**
+     * 安全恢复任务 - 带基本错误处理
+     */
+    async safeResumeTask(taskId) {
+        try {
+            console.log(`🔄 安全恢复任务: ${taskId}`);
+            
+            // 检查基本状态
+            if (!this.stateManager) {
+                this.showToast('❌ 系统尚未初始化完成，请稍候再试', 'warning');
+                return;
+            }
+            
+            // 调用原方法
+            await this.resumeTask(taskId);
+            
+        } catch (error) {
+            console.error('❌ 安全恢复任务失败:', error);
+            this.showToast(`❌ 恢复失败: ${error.message}`, 'error');
+        }
+    }
+    
+    /**
+     * 安全放弃任务 - 带基本错误处理
+     */
+    async safeAbandonTask(taskId) {
+        try {
+            console.log(`🗑️ 安全放弃任务: ${taskId}`);
+            
+            // 检查基本状态
+            if (!this.stateManager) {
+                this.showToast('❌ 系统尚未初始化完成，请稍候再试', 'warning');
+                return;
+            }
+            
+            // 调用原方法
+            await this.abandonTask(taskId);
+            
+        } catch (error) {
+            console.error('❌ 安全放弃任务失败:', error);
+            this.showToast(`❌ 操作失败: ${error.message}`, 'error');
+        }
     }
 
     /**
@@ -4002,7 +4130,18 @@ class XiaohongshuSidePanel {
             
         } catch (error) {
             console.error('❌ 任务恢复失败:', error);
-            this.showToast('❌ 任务恢复失败，请查看控制台日志', 'error');
+            
+            // 提供更友好的错误信息
+            let errorMessage = '❌ 任务恢复失败';
+            if (error.message.includes('状态不存在')) {
+                errorMessage = '❌ 任务状态已丢失，无法恢复';
+            } else if (error.message.includes('网络')) {
+                errorMessage = '❌ 网络连接失败，请检查网络';
+            } else if (error.message) {
+                errorMessage = `❌ 恢复失败: ${error.message}`;
+            }
+            
+            this.showToast(errorMessage, 'error');
         }
     }
 
@@ -4027,7 +4166,16 @@ class XiaohongshuSidePanel {
             
         } catch (error) {
             console.error('❌ 放弃任务失败:', error);
-            this.showToast('❌ 操作失败', 'error');
+            
+            // 提供更友好的错误信息
+            let errorMessage = '❌ 放弃任务失败';
+            if (error.message.includes('存储')) {
+                errorMessage = '❌ 清理任务状态失败，请重试';
+            } else if (error.message) {
+                errorMessage = `❌ 操作失败: ${error.message}`;
+            }
+            
+            this.showToast(errorMessage, 'error');
         }
     }
 
@@ -4889,6 +5037,9 @@ class XiaohongshuSidePanel {
             if (this.feishuConfig.tableId) {
                 document.getElementById('feishuTableId').value = this.feishuConfig.tableId;
             }
+            if (this.feishuConfig.viewId) {
+                document.getElementById('feishuViewId').value = this.feishuConfig.viewId;
+            }
             
             // Sprint 3 架构优化 - 初始化清理工具
             this.initializeCleanupTool();
@@ -4905,13 +5056,23 @@ class XiaohongshuSidePanel {
         const appSecret = document.getElementById('feishuAppSecret').value.trim();
         const appToken = document.getElementById('feishuAppToken').value.trim();
         const tableId = document.getElementById('feishuTableId').value.trim();
+        const viewId = document.getElementById('feishuViewId').value.trim();
 
         if (!appId || !appSecret || !appToken || !tableId) {
             this.showToast('请填写完整的飞书配置信息', 'warning');
             return;
         }
 
-        this.feishuConfig = { appId, appSecret, appToken, tableId };
+        // 验证视图ID格式（如果提供）
+        if (viewId) {
+            const validation = this.feishuAPI.validateViewId(viewId);
+            if (!validation.valid) {
+                this.showToast(validation.message, 'warning');
+                return;
+            }
+        }
+
+        this.feishuConfig = { appId, appSecret, appToken, tableId, viewId };
 
         try {
             await chrome.storage.sync.set({ feishuConfig: this.feishuConfig });
@@ -4930,6 +5091,7 @@ class XiaohongshuSidePanel {
         const appSecret = document.getElementById('feishuAppSecret').value.trim();
         const appToken = document.getElementById('feishuAppToken').value.trim();
         const tableId = document.getElementById('feishuTableId').value.trim();
+        const viewId = document.getElementById('feishuViewId').value.trim();
 
         if (!appId || !appSecret || !appToken || !tableId) {
             this.showToast('请填写完整的飞书配置信息', 'warning');
@@ -4941,11 +5103,17 @@ class XiaohongshuSidePanel {
         statusElement.innerHTML = '<span>🔄</span><span>正在测试连接...</span>';
 
         try {
-            const result = await this.feishuAPI.testConnection(appId, appSecret, appToken, tableId);
+            const result = await this.feishuAPI.testConnection(appId, appSecret, appToken, tableId, viewId);
 
             if (result.success) {
+                let message = result.message;
+                if (viewId) {
+                    message += `，使用视图: ${viewId}`;
+                } else {
+                    message += `，使用默认视图`;
+                }
                 statusElement.className = 'connection-status success show';
-                statusElement.innerHTML = `<span>✅</span><span>${result.message}</span>`;
+                statusElement.innerHTML = `<span>✅</span><span>${message}</span>`;
                 this.showToast('连接测试成功', 'success');
             } else {
                 statusElement.className = 'connection-status error show';
@@ -5101,8 +5269,8 @@ class XiaohongshuSidePanel {
 
             // 3. 获取现有记录用于去重
             this.showUploadProgress(50, '检查重复记录...');
-            const { appId, appSecret, appToken, tableId } = this.feishuConfig;
-            const existingIds = await this.feishuAPI.getExistingRecords(appId, appSecret, appToken, tableId);
+            const { appId, appSecret, appToken, tableId, viewId } = this.feishuConfig;
+            const existingIds = await this.feishuAPI.getExistingRecords(appId, appSecret, appToken, tableId, '商品ID', viewId);
 
             // 4. 过滤重复记录
             const uniqueRecords = mappedRecords.filter(record => {
@@ -5730,8 +5898,8 @@ class XiaohongshuSidePanel {
         try {
             console.log('🔍 开始从飞书表格加载商品列表...');
             
-            const { appId, appSecret, appToken, tableId } = this.feishuConfig;
-            const result = await this.feishuAPI.getProductList(appId, appSecret, appToken, tableId);
+            const { appId, appSecret, appToken, tableId, viewId } = this.feishuConfig;
+            const result = await this.feishuAPI.getProductList(appId, appSecret, appToken, tableId, viewId);
 
             if (result.success && result.products.length > 0) {
                 this.productList = result.products;
@@ -6117,12 +6285,19 @@ class XiaohongshuSidePanel {
                 // 提取数据 - 复用现有的提取逻辑
                 const result = await this.monitorSingleProduct(product);
                 
-                this.batchResults.push({
+                const monitorResult = {
                     product: product,
                     success: true,
                     data: result,
                     timestamp: new Date().toISOString()
-                });
+                };
+                
+                this.batchResults.push(monitorResult);
+
+                // 新增：添加到分批上传缓冲区
+                if (this.batchProcessor && this.feishuAPI && this.feishuConfig) {
+                    await this.batchProcessor.addMonitorResult(monitorResult, this.feishuAPI, this.feishuConfig);
+                }
 
                 console.log(`✅ 商品监控成功: ${product.productName || product.productId}`);
                 console.log('📊 采集到的销量数据:', {
@@ -6260,16 +6435,22 @@ class XiaohongshuSidePanel {
     /**
      * 暂停批量监控
      */
-    pauseBatchMonitor() {
+    async pauseBatchMonitor() {
         console.log('⏸️ 暂停并发批量监控');
         this.batchPaused = true;
         
-        // Phase 2: 停止任务调度器
+        // Phase 2: 停止任务调度器并触发紧急上传
         if (this.taskScheduler) {
             this.taskScheduler.stop();
         }
         
-        this.showToast('批量监控已暂停', 'info');
+        // 新增：暂停时触发紧急上传
+        if (this.batchProcessor && this.feishuAPI && this.feishuConfig) {
+            console.log('🚨 暂停时触发紧急上传...');
+            await this.batchProcessor.emergencyUpload(this.feishuAPI, this.feishuConfig);
+        }
+        
+        this.showToast('批量监控已暂停，数据已自动上传', 'info');
         
         // 更新按钮状态
         const pauseBtn = document.getElementById('pauseMonitorBtn');
@@ -6458,11 +6639,11 @@ class XiaohongshuSidePanel {
                 progressSection.style.display = 'block';
                 currentProduct.innerHTML = '📅 正在保存时间序列数据到飞书表格...';
                 
-                const { appId, appSecret, appToken, tableId } = dataContext.context.feishuConfig;
+                const { appId, appSecret, appToken, tableId, viewId } = dataContext.context.feishuConfig;
                 
                 // 调用原有的保存逻辑
                 const updateResult = await this.feishuAPI.batchUpdateTimeSeriesData(
-                    appId, appSecret, appToken, tableId, successResults
+                    appId, appSecret, appToken, tableId, successResults, null, viewId
                 );
                 
                 // 隐藏进度
@@ -6770,9 +6951,20 @@ class XiaohongshuSidePanel {
             // 🔧 新增：初始化分批处理器和状态管理
             if (!this.batchProcessor) {
                 this.batchProcessor = new BatchProcessor();
+                // 恢复本地存储的待上传数据
+                this.batchProcessor.restoreFromLocalStorage();
             }
             if (!this.stateManager) {
                 this.stateManager = new StateManager();
+            }
+            
+            // 设置飞书配置引用
+            this.feishuAPI = this.feishuAPI || new FeishuAPI();
+            // feishuConfig 已在 init() 时通过 loadFeishuConfig() 加载
+            
+            // 验证飞书配置是否已加载
+            if (!this.feishuConfig || !this.feishuConfig.appId) {
+                console.warn('⚠️ 飞书配置未完整加载，分批上传功能可能受影响');
             }
             
             // 🔧 新增：为大数据量启用分批处理
@@ -7780,12 +7972,16 @@ class TaskScheduler {
  * 分批处理器 - 将大数据集分批处理，提升稳定性
  */
 class BatchProcessor {
-    constructor(batchSize = 50, baseInterval = 30000) {
+    constructor(batchSize = 50, baseInterval = 15000) {
         this.batchSize = batchSize;
-        this.baseInterval = baseInterval; // 30秒基础间隔
+        this.baseInterval = baseInterval; // 15秒基础间隔(优化后)
+        this.minInterval = 5000; // 最小间隔5秒
+        this.maxInterval = 60000; // 最大间隔60秒
         this.currentBatch = 0;
         this.batches = [];
         this.batchResults = [];
+        this.recentBatches = []; // 最近批次历史记录
+        this.maxRecentBatches = 5; // 保留最近5次批次用于成功率计算
         this.isProcessing = false;
         this.taskScheduler = null;
         this.progressCallback = null;
@@ -7798,7 +7994,21 @@ class BatchProcessor {
             FAILED: 'failed'
         };
         
-        console.log(`🚀 分批处理器初始化完成 - 批次大小: ${this.batchSize}, 基础间隔: ${this.baseInterval}ms`);
+        // 新增：分批上传配置
+        this.uploadConfig = {
+            autoUploadThreshold: 50,    // 累积50条自动上传
+            maxCacheSize: 100,          // 最大缓存100条
+            uploadRetries: 2            // 上传重试次数
+        };
+        
+        // 新增：上传缓冲区
+        this.uploadBuffer = {
+            pending: [],               // 待上传数据
+            uploading: false,         // 是否正在上传
+            lastUploadTime: null      // 最后上传时间
+        };
+        
+        console.log(`🚀 智能分批处理器初始化完成 - 批次大小: ${this.batchSize}, 基础间隔: ${this.baseInterval}ms, 自动上传阈值: ${this.uploadConfig.autoUploadThreshold}, 强制上传阈值: ${this.uploadConfig.maxCacheSize}`);
     }
 
     /**
@@ -7847,7 +8057,7 @@ class BatchProcessor {
                 // 批次间智能间隔（除了最后一批）
                 if (i < this.batches.length - 1) {
                     const interval = this.calculateInterval(batch);
-                    console.log(`⏰ 批次 ${batch.id} 完成，等待 ${interval}ms 后继续下一批`);
+                    console.log(`⏰ 批次 ${batch.id} 完成，智能等待 ${Math.round(interval/1000)}s 后继续下一批 (成功率: ${this.getSuccessRate()}%)`);
                     await this.waitWithProgress(interval, i + 1);
                 }
                 
@@ -7891,18 +8101,87 @@ class BatchProcessor {
             batch.results = results;
             batch.status = this.BATCH_STATUS.COMPLETED;
             batch.endTime = new Date();
+            batch.success = true;
+            batch.processingTime = batch.endTime - batch.startTime;
+            
+            // 更新历史批次记录
+            this.updateRecentBatches(batch);
             
             // 合并结果
             this.batchResults.push(...results);
             
-            console.log(`✅ 批次 ${batch.id} 处理完成: ${results.length} 条结果`);
+            // 新增：批量添加成功的结果到上传缓冲区  
+            const successResults = results.filter(r => r.success);
+            if (successResults.length > 0 && this.feishuAPI && this.feishuConfig) {
+                for (const result of successResults) {
+                    await this.addMonitorResult(result, this.feishuAPI, this.feishuConfig);
+                }
+            }
+            
+            console.log(`✅ 批次 ${batch.id} 处理完成: ${results.length} 条结果 (耗时: ${batch.processingTime}ms)`);
             
         } catch (error) {
             batch.status = this.BATCH_STATUS.FAILED;
             batch.error = error.message;
             batch.endTime = new Date();
+            batch.success = false;
+            batch.processingTime = batch.endTime - batch.startTime;
+            
+            // 更新历史批次记录
+            this.updateRecentBatches(batch);
+            
             throw error;
         }
+    }
+
+    /**
+     * 更新最近批次记录
+     */
+    updateRecentBatches(batch) {
+        const batchInfo = {
+            id: batch.id,
+            success: batch.success,
+            processingTime: batch.processingTime,
+            timestamp: batch.endTime,
+            retryCount: batch.retryCount
+        };
+        
+        this.recentBatches.push(batchInfo);
+        
+        // 保持最近N次记录
+        if (this.recentBatches.length > this.maxRecentBatches) {
+            this.recentBatches.shift();
+        }
+        
+        console.log(`📊 历史记录更新: 最近${this.recentBatches.length}次批次，成功率: ${this.getSuccessRate()}%`);
+    }
+
+    /**
+     * 计算成功率
+     */
+    getSuccessRate() {
+        if (this.recentBatches.length === 0) return 100;
+        const successCount = this.recentBatches.filter(b => b.success).length;
+        return Math.round((successCount / this.recentBatches.length) * 100);
+    }
+
+    /**
+     * 计算平均处理时间
+     */
+    getAverageProcessingTime() {
+        if (this.recentBatches.length === 0) return this.baseInterval / 2;
+        const total = this.recentBatches.reduce((sum, b) => sum + b.processingTime, 0);
+        return total / this.recentBatches.length;
+    }
+
+    /**
+     * 检查是否有最近的错误
+     */
+    hasRecentErrors() {
+        if (this.recentBatches.length === 0) return false;
+        // 检查最近2次批次是否有失败
+        const recent = this.recentBatches.slice(-2);
+        return recent.some(b => !b.success);
     }
 
     /**
@@ -7911,14 +8190,47 @@ class BatchProcessor {
     calculateInterval(batch) {
         const processingTime = batch.endTime - batch.startTime;
         
-        // 基于处理时间自适应调整间隔
-        if (processingTime > 60000) { // 处理时间超过1分钟
-            return this.baseInterval * 2; // 60秒间隔
-        } else if (processingTime > 30000) { // 处理时间超过30秒
-            return this.baseInterval * 1.5; // 45秒间隔
+        // 1. 基础间隔
+        let interval = this.baseInterval;
+        
+        // 2. 处理时间因子 (0.7-2.0)
+        const avgProcessingTime = this.getAverageProcessingTime();
+        const processingFactor = Math.min(2.0, Math.max(0.7, processingTime / avgProcessingTime));
+        interval *= processingFactor;
+        
+        // 3. 成功率因子 (0.5-2.0)
+        const successRate = this.getSuccessRate();
+        let successFactor = 1.0;
+        if (successRate >= 90) {
+            successFactor = 0.7; // 成功率高，减少间隔
+        } else if (successRate >= 70) {
+            successFactor = 1.0; // 成功率中等，保持基础间隔
         } else {
-            return this.baseInterval; // 30秒间隔
+            successFactor = 1.5; // 成功率低，增加间隔
         }
+        interval *= successFactor;
+        
+        // 4. 错误恢复因子
+        if (this.hasRecentErrors()) {
+            interval *= 1.3; // 有最近错误，增加间隔
+        }
+        
+        // 5. 时间段智能调整
+        const hour = new Date().getHours();
+        let timeFactor = 1.0;
+        if (hour >= 1 && hour <= 6) {
+            timeFactor = 0.8; // 凌晨时段，减少间隔
+        } else if ((hour >= 9 && hour <= 12) || (hour >= 19 && hour <= 22)) {
+            timeFactor = 1.2; // 高峰时段，增加间隔
+        }
+        interval *= timeFactor;
+        
+        // 6. 应用最小和最大间隔限制
+        interval = Math.max(this.minInterval, Math.min(this.maxInterval, interval));
+        
+        console.log(`🧠 智能间隔计算: 处理时间=${processingTime}ms, 成功率=${successRate}%, 最终间隔=${Math.round(interval)}ms`);
+        
+        return Math.round(interval);
     }
 
     /**
@@ -7975,11 +8287,205 @@ class BatchProcessor {
     }
 
     /**
+     * 获取性能统计
+     */
+    getPerformanceStats() {
+        if (this.recentBatches.length === 0) {
+            return {
+                avgInterval: this.baseInterval,
+                avgProcessingTime: 0,
+                successRate: 100,
+                totalSavedTime: 0
+            };
+        }
+
+        const avgProcessingTime = this.getAverageProcessingTime();
+        const successRate = this.getSuccessRate();
+        
+        // 计算平均实际间隔
+        const avgInterval = this.recentBatches.length > 1 ? 
+            this.recentBatches.slice(1).reduce((sum, batch, index) => {
+                const prevBatch = this.recentBatches[index];
+                const interval = batch.timestamp - prevBatch.timestamp - prevBatch.processingTime;
+                return sum + interval;
+            }, 0) / (this.recentBatches.length - 1) : this.baseInterval;
+
+        // 估算相比固定60秒的时间节省
+        const oldInterval = 60000; // 原来的60秒间隔
+        const savedTimePerBatch = oldInterval - avgInterval;
+        const totalSavedTime = savedTimePerBatch * (this.recentBatches.length - 1);
+
+        return {
+            avgInterval: Math.round(avgInterval),
+            avgProcessingTime: Math.round(avgProcessingTime),
+            successRate: successRate,
+            totalSavedTime: Math.round(totalSavedTime / 1000), // 转换为秒
+            batchesProcessed: this.recentBatches.length
+        };
+    }
+
+    /**
      * 停止处理
      */
-    stop() {
+    async stop() {
         this.isProcessing = false;
-        console.log('🛑 分批处理器已停止');
+        
+        // 显示性能统计
+        const stats = this.getPerformanceStats();
+        console.log('🛑 智能分批处理器已停止');
+        console.log('📈 性能统计:', {
+            '平均间隔': `${Math.round(stats.avgInterval/1000)}s`,
+            '平均处理时间': `${Math.round(stats.avgProcessingTime/1000)}s`, 
+            '成功率': `${stats.successRate}%`,
+            '节省时间': `${stats.totalSavedTime}s`,
+            '处理批次': stats.batchesProcessed
+        });
+        
+        // 停止时触发紧急上传
+        if (this.feishuAPI && this.feishuConfig) {
+            await this.emergencyUpload(this.feishuAPI, this.feishuConfig);
+        }
+    }
+    
+    /**
+     * 添加监控结果到缓冲区并检查是否需要自动上传
+     */
+    async addMonitorResult(result, feishuAPI, feishuConfig) {
+        if (!result || !result.success) return;
+        
+        // 添加到缓冲区
+        this.uploadBuffer.pending.push(result);
+        console.log(`📦 添加监控结果到缓冲区，当前待上传: ${this.uploadBuffer.pending.length}/${this.uploadConfig.autoUploadThreshold}`);
+        
+        // 检查是否达到自动上传阈值(50条)
+        if (this.uploadBuffer.pending.length >= this.uploadConfig.autoUploadThreshold) {
+            console.log('🚀 达到自动上传阈值(50条)，开始分批上传...');
+            await this.triggerBatchUpload(feishuAPI, feishuConfig);
+        }
+        
+        // 防止缓存过大(100条强制上传)
+        if (this.uploadBuffer.pending.length > this.uploadConfig.maxCacheSize) {
+            console.log('⚠️ 缓存超出最大限制(100条)，强制上传...');
+            await this.triggerBatchUpload(feishuAPI, feishuConfig);
+        }
+    }
+    
+    /**
+     * 触发分批上传
+     */
+    async triggerBatchUpload(feishuAPI, feishuConfig) {
+        if (this.uploadBuffer.uploading || this.uploadBuffer.pending.length === 0) {
+            return;
+        }
+        
+        this.uploadBuffer.uploading = true;
+        const toUpload = [...this.uploadBuffer.pending];
+        this.uploadBuffer.pending = [];
+        
+        try {
+            console.log(`📤 开始上传 ${toUpload.length} 条监控数据...`);
+            
+            // 使用现有的飞书上传逻辑
+            const result = await BatchInputAdapter.processExtractedResults(toUpload, feishuAPI, feishuConfig);
+            
+            this.uploadBuffer.lastUploadTime = new Date().toISOString();
+            console.log(`✅ 成功上传 ${toUpload.length} 条数据`);
+            
+            return result;
+            
+        } catch (error) {
+            console.error('❌ 分批上传失败:', error);
+            
+            // 上传失败，重新加入待上传队列(放在队列前面优先重试)
+            this.uploadBuffer.pending = [...toUpload, ...this.uploadBuffer.pending];
+            
+            // 简单重试逻辑
+            if (this.uploadConfig.uploadRetries > 0) {
+                this.uploadConfig.uploadRetries--;
+                console.log(`🔄 准备重试上传，剩余重试次数: ${this.uploadConfig.uploadRetries}`);
+                
+                // 延迟重试
+                setTimeout(() => {
+                    this.triggerBatchUpload(feishuAPI, feishuConfig);
+                }, 5000);
+            }
+            
+        } finally {
+            this.uploadBuffer.uploading = false;
+        }
+    }
+    
+    /**
+     * 紧急上传所有待处理数据（中断时调用）
+     */
+    async emergencyUpload(feishuAPI, feishuConfig) {
+        if (this.uploadBuffer.pending.length === 0) {
+            console.log('💾 无待上传数据，跳过紧急上传');
+            return;
+        }
+        
+        console.log(`🚨 紧急上传开始，待上传数据: ${this.uploadBuffer.pending.length} 条`);
+        
+        try {
+            await this.triggerBatchUpload(feishuAPI, feishuConfig);
+            console.log('✅ 紧急上传完成');
+        } catch (error) {
+            console.error('❌ 紧急上传失败:', error);
+            
+            // 保存到localStorage作为最后的保护
+            this.saveToLocalStorage();
+        }
+    }
+    
+    /**
+     * 保存待上传数据到本地存储
+     */
+    saveToLocalStorage() {
+        try {
+            const saveData = {
+                pending: this.uploadBuffer.pending,
+                timestamp: Date.now(),
+                count: this.uploadBuffer.pending.length
+            };
+            
+            localStorage.setItem('batch_upload_backup', JSON.stringify(saveData));
+            console.log(`💾 已保存 ${saveData.count} 条数据到本地存储`);
+        } catch (error) {
+            console.error('❌ 保存到本地存储失败:', error);
+        }
+    }
+    
+    /**
+     * 从本地存储恢复数据
+     */
+    restoreFromLocalStorage() {
+        try {
+            const saved = localStorage.getItem('batch_upload_backup');
+            if (saved) {
+                const saveData = JSON.parse(saved);
+                if (saveData.pending && saveData.pending.length > 0) {
+                    this.uploadBuffer.pending = [...this.uploadBuffer.pending, ...saveData.pending];
+                    console.log(`🔄 从本地存储恢复 ${saveData.pending.length} 条待上传数据`);
+                    
+                    // 清除已恢复的数据
+                    localStorage.removeItem('batch_upload_backup');
+                }
+            }
+        } catch (error) {
+            console.error('❌ 从本地存储恢复数据失败:', error);
+        }
+    }
+    
+    /**
+     * 获取上传状态信息
+     */
+    getUploadStatus() {
+        return {
+            pending: this.uploadBuffer.pending.length,
+            uploading: this.uploadBuffer.uploading,
+            lastUploadTime: this.uploadBuffer.lastUploadTime,
+            autoThreshold: this.uploadConfig.autoUploadThreshold
+        };
     }
 }
 
@@ -9340,6 +9846,37 @@ class TabPoolManager {
         } catch (error) {
             console.error('❌ 内存清理失败:', error);
         }
+    }
+    
+    /**
+     * 设置紧急处理器
+     */
+    setupEmergencyHandlers() {
+        // 页面关闭前保存数据
+        window.addEventListener('beforeunload', (event) => {
+            if (this.batchProcessor && this.batchProcessor.uploadBuffer.pending.length > 0) {
+                console.log('🚨 页面关闭前紧急保存数据...');
+                this.batchProcessor.saveToLocalStorage();
+            }
+        });
+        
+        // 标签页隐藏时保存数据  
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden && this.batchProcessor && this.batchProcessor.uploadBuffer.pending.length > 0) {
+                console.log('🚨 标签页隐藏时紧急保存数据...');
+                this.batchProcessor.saveToLocalStorage();
+            }
+        });
+        
+        // 错误处理
+        window.addEventListener('error', (event) => {
+            if (this.batchProcessor && this.batchProcessor.uploadBuffer.pending.length > 0) {
+                console.log('🚨 错误发生时紧急保存数据...');
+                this.batchProcessor.saveToLocalStorage();
+            }
+        });
+        
+        console.log('🛡️ 紧急处理器已设置完成');
     }
 }
 
