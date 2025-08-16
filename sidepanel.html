@@ -397,6 +397,172 @@
                     </div>
                 </div>
 
+                <!-- 定时调度设置 -->
+                <div class="settings-card">
+                    <div class="card-header">
+                        <div class="card-icon">⏰</div>
+                        <div class="card-title">
+                            <h3>定时调度设置</h3>
+                            <p>配置多表格自动监控的定时执行计划</p>
+                        </div>
+                    </div>
+                    
+                    <div class="card-content">
+                        <!-- 启用开关 -->
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label class="form-label">
+                                    <div class="label-content">
+                                        <span class="label-icon">🔄</span>
+                                        <span class="label-text">启用定时调度</span>
+                                    </div>
+                                </label>
+                                <div class="switch-wrapper">
+                                    <label class="switch">
+                                        <input type="checkbox" id="enableSchedule">
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- 调度配置区域 -->
+                        <div class="schedule-config-area" id="scheduleConfigArea" style="display: none;">
+                            <!-- 执行时间设置 -->
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label class="form-label">
+                                        <span class="label-icon">🕐</span>
+                                        <span class="label-text">执行时间</span>
+                                        <span class="label-required">*</span>
+                                    </label>
+                                    <div class="input-wrapper">
+                                        <input type="time" id="scheduleStartTime" class="form-input" value="00:00">
+                                    </div>
+                                    <div class="form-help">
+                                        <span>💡 设置每日定时执行的具体时间</span>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- 调度频率 -->
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label class="form-label">
+                                        <span class="label-icon">📅</span>
+                                        <span class="label-text">调度频率</span>
+                                        <span class="label-required">*</span>
+                                    </label>
+                                    <div class="input-wrapper">
+                                        <select id="scheduleInterval" class="form-input">
+                                            <option value="daily">每日执行</option>
+                                            <option value="weekly">每周执行</option>
+                                            <option value="custom">自定义间隔</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- 自定义间隔设置 -->
+                            <div class="form-row" id="customIntervalRow" style="display: none;">
+                                <div class="form-group">
+                                    <label class="form-label">
+                                        <span class="label-icon">⏱️</span>
+                                        <span class="label-text">自定义间隔（分钟）</span>
+                                        <span class="label-required">*</span>
+                                    </label>
+                                    <div class="input-wrapper">
+                                        <input type="number" id="customInterval" class="form-input" min="1" max="10080" value="60" placeholder="输入间隔分钟数">
+                                    </div>
+                                    <div class="form-help">
+                                        <span>⚠️ 建议间隔不少于30分钟，避免频繁请求</span>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- 周执行日期设置 -->
+                            <div class="form-row" id="weekdaysRow" style="display: none;">
+                                <div class="form-group">
+                                    <label class="form-label">
+                                        <span class="label-icon">📅</span>
+                                        <span class="label-text">执行日期</span>
+                                        <span class="label-required">*</span>
+                                    </label>
+                                    <div class="weekdays-selector">
+                                        <label class="weekday-option">
+                                            <input type="checkbox" class="weekday-check" value="1" id="monday">
+                                            <span class="weekday-label">一</span>
+                                        </label>
+                                        <label class="weekday-option">
+                                            <input type="checkbox" class="weekday-check" value="2" id="tuesday">
+                                            <span class="weekday-label">二</span>
+                                        </label>
+                                        <label class="weekday-option">
+                                            <input type="checkbox" class="weekday-check" value="3" id="wednesday">
+                                            <span class="weekday-label">三</span>
+                                        </label>
+                                        <label class="weekday-option">
+                                            <input type="checkbox" class="weekday-check" value="4" id="thursday">
+                                            <span class="weekday-label">四</span>
+                                        </label>
+                                        <label class="weekday-option">
+                                            <input type="checkbox" class="weekday-check" value="5" id="friday">
+                                            <span class="weekday-label">五</span>
+                                        </label>
+                                        <label class="weekday-option">
+                                            <input type="checkbox" class="weekday-check" value="6" id="saturday">
+                                            <span class="weekday-label">六</span>
+                                        </label>
+                                        <label class="weekday-option">
+                                            <input type="checkbox" class="weekday-check" value="7" id="sunday">
+                                            <span class="weekday-label">日</span>
+                                        </label>
+                                    </div>
+                                    <div class="form-help">
+                                        <span>📌 选择一周中的哪些天执行监控任务</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- 调度控制按钮 -->
+                        <div class="form-actions schedule-actions">
+                            <button id="startSchedulerBtn" class="btn btn-primary" disabled>
+                                <span class="btn-icon">▶️</span>
+                                启动调度
+                            </button>
+                            <button id="stopSchedulerBtn" class="btn btn-danger" disabled>
+                                <span class="btn-icon">⏹️</span>
+                                停止调度
+                            </button>
+                            <button id="executeNowBtn" class="btn btn-secondary" disabled>
+                                <span class="btn-icon">⚡</span>
+                                立即执行
+                            </button>
+                        </div>
+                        
+                        <!-- 调度状态显示 -->
+                        <div class="schedule-status-area" id="scheduleStatusArea">
+                            <div class="status-item">
+                                <span class="status-label">调度状态：</span>
+                                <span class="status-badge" id="schedulerStatusBadge">未启动</span>
+                            </div>
+                            <div class="status-item" id="nextExecutionItem" style="display: none;">
+                                <span class="status-label">下次执行：</span>
+                                <span class="status-value" id="nextExecutionTime">-</span>
+                            </div>
+                            <div class="status-item" id="lastExecutionItem" style="display: none;">
+                                <span class="status-label">上次执行：</span>
+                                <span class="status-value" id="lastExecutionTime">-</span>
+                            </div>
+                            <div class="status-item" id="enabledTablesItem">
+                                <span class="status-label">启用表格：</span>
+                                <span class="status-value" id="enabledTablesCount">0</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- 数据管理 -->
                 <div class="settings-card">
                     <div class="card-header">

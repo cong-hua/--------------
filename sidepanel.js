@@ -4225,8 +4225,10 @@ class MultiTableConfigManager {
 
             // 验证 appToken 格式（如果提供）
             if (globalConfig.appToken && globalConfig.appToken.trim()) {
-                if (!globalConfig.appToken.startsWith('bascn')) {
-                    return { success: false, error: '默认多维表格Token格式不正确（应以 bascn 开头）' };
+                const token = globalConfig.appToken.trim();
+                // 接受多种token格式：bascn开头（旧格式）或其他有效格式
+                if (token.length < 10) {
+                    return { success: false, error: '默认多维表格Token格式不正确（长度过短）' };
                 }
             }
 
@@ -4300,8 +4302,8 @@ class MultiTableConfigManager {
         }
 
         // 验证格式
-        if (effectiveAppToken && !effectiveAppToken.startsWith('bascn')) {
-            errors.push('多维表格Token格式不正确（应以 bascn 开头）');
+        if (effectiveAppToken && effectiveAppToken.trim().length < 10) {
+            errors.push('多维表格Token格式不正确（长度过短）');
         }
 
         if (config.tableId && !config.tableId.startsWith('tbl')) {
@@ -5269,6 +5271,41 @@ class MultiTableScheduler {
             
         } catch (error) {
             this.logScheduler(`❌ 保存执行历史失败: ${error.message}`, error);
+        }
+    }
+
+    /**
+     * 获取下次执行时间
+     */
+    getNextExecutionTime() {
+        try {
+            if (!this.scheduleConfig.enabled) {
+                return null;
+            }
+
+            const now = new Date();
+            const [hours, minutes] = this.scheduleConfig.startTime.split(':').map(Number);
+            
+            let nextExecution = new Date();
+            nextExecution.setHours(hours, minutes, 0, 0);
+
+            // 如果今天的执行时间已过，设置为明天
+            if (nextExecution <= now) {
+                nextExecution.setDate(nextExecution.getDate() + 1);
+            }
+
+            // 处理周执行模式
+            if (this.scheduleConfig.interval === 'weekly') {
+                while (!this.scheduleConfig.weekdays.includes(nextExecution.getDay() || 7)) {
+                    nextExecution.setDate(nextExecution.getDate() + 1);
+                }
+            }
+
+            return nextExecution.getTime();
+            
+        } catch (error) {
+            this.logScheduler(`❌ 计算下次执行时间失败: ${error.message}`, error);
+            return null;
         }
     }
 
@@ -6270,7 +6307,8 @@ class XiaohongshuSidePanel {
         document.getElementById('monitorStatusFilter')?.addEventListener('change', (e) => this.filterProducts());
         document.getElementById('resetFiltersBtn')?.addEventListener('click', () => this.resetFilters());
         
-        // Phase 3: 多表格调度系统事件监听器（已移至设置页面）
+        // Phase 3: 多表格调度系统事件监听器
+        this.setupScheduleEventListeners();
         
         // 表格配置模态框事件
         document.getElementById('closeTableConfigBtn')?.addEventListener('click', () => this.closeTableConfigModal());
@@ -7695,21 +7733,19 @@ class XiaohongshuSidePanel {
             const result = await chrome.storage.sync.get(['feishuConfig']);
             this.feishuConfig = result.feishuConfig || {};
             
-            // 填充表单字段
-            if (this.feishuConfig.appId) {
-                document.getElementById('feishuAppId').value = this.feishuConfig.appId;
+            // 填充表单字段 - 使用正确的元素ID
+            const appIdElement = document.getElementById('globalAppId');
+            const appSecretElement = document.getElementById('globalAppSecret');  
+            const appTokenElement = document.getElementById('globalAppToken');
+            
+            if (this.feishuConfig.appId && appIdElement) {
+                appIdElement.value = this.feishuConfig.appId;
             }
-            if (this.feishuConfig.appSecret) {
-                document.getElementById('feishuAppSecret').value = this.feishuConfig.appSecret;
+            if (this.feishuConfig.appSecret && appSecretElement) {
+                appSecretElement.value = this.feishuConfig.appSecret;
             }
-            if (this.feishuConfig.appToken) {
-                document.getElementById('feishuAppToken').value = this.feishuConfig.appToken;
-            }
-            if (this.feishuConfig.tableId) {
-                document.getElementById('feishuTableId').value = this.feishuConfig.tableId;
-            }
-            if (this.feishuConfig.viewId) {
-                document.getElementById('feishuViewId').value = this.feishuConfig.viewId;
+            if (this.feishuConfig.appToken && appTokenElement) {
+                appTokenElement.value = this.feishuConfig.appToken;
             }
             
             // Sprint 3 架构优化 - 初始化清理工具
@@ -8488,6 +8524,11 @@ class XiaohongshuSidePanel {
             settingsPanel.classList.add('show');
             document.body.style.overflow = 'hidden';
         }
+        
+        // 刷新调度设置显示
+        this.loadScheduleSettings();
+        this.updateSchedulerStatus();
+        this.updateScheduleButtonsState();
     }
 
     /**
@@ -8828,6 +8869,10 @@ class XiaohongshuSidePanel {
                 this.showToast(editingId ? '✅ 表格配置已更新' : '✅ 表格配置已添加', 'success');
                 await this.refreshSettingsTableConfigList();
                 this.closeTableConfigModal();
+                
+                // 更新调度器状态和按钮状态
+                this.updateSchedulerStatus();
+                this.updateScheduleButtonsState();
             } else {
                 this.showToast('❌ 保存失败: ' + result.error, 'error');
             }
@@ -8847,6 +8892,10 @@ class XiaohongshuSidePanel {
             await this.multiTableConfigManager.deleteTableConfig(configId);
             await this.refreshSettingsTableConfigList();
             this.showToast('✅ 表格配置已删除', 'success');
+            
+            // 更新调度器状态和按钮状态
+            this.updateSchedulerStatus();
+            this.updateScheduleButtonsState();
         } catch (error) {
             console.error('删除表格配置失败:', error);
             this.showToast('❌ 删除失败: ' + error.message, 'error');
@@ -10803,6 +10852,406 @@ class XiaohongshuSidePanel {
                 ` : ''}
             </div>
         `;
+    }
+
+    // =============================================================================
+    // 定时调度功能方法
+    // =============================================================================
+
+    /**
+     * 设置定时调度事件监听器
+     */
+    setupScheduleEventListeners() {
+        try {
+            console.log('🔧 设置定时调度事件监听器');
+            
+            // 启用开关
+            const enableSchedule = document.getElementById('enableSchedule');
+            if (enableSchedule) {
+                enableSchedule.addEventListener('change', (e) => this.handleScheduleToggle(e.target.checked));
+            }
+            
+            // 执行时间
+            const scheduleStartTime = document.getElementById('scheduleStartTime');
+            if (scheduleStartTime) {
+                scheduleStartTime.addEventListener('change', (e) => this.handleScheduleTimeChange(e.target.value));
+            }
+            
+            // 调度频率
+            const scheduleInterval = document.getElementById('scheduleInterval');
+            if (scheduleInterval) {
+                scheduleInterval.addEventListener('change', (e) => this.handleScheduleIntervalChange(e.target.value));
+            }
+            
+            // 自定义间隔
+            const customInterval = document.getElementById('customInterval');
+            if (customInterval) {
+                customInterval.addEventListener('change', (e) => this.handleCustomIntervalChange(e.target.value));
+            }
+            
+            // 星期选择
+            const weekdayChecks = document.querySelectorAll('.weekday-check');
+            weekdayChecks.forEach(checkbox => {
+                checkbox.addEventListener('change', () => this.handleWeekdaysChange());
+            });
+            
+            // 控制按钮
+            const startBtn = document.getElementById('startSchedulerBtn');
+            const stopBtn = document.getElementById('stopSchedulerBtn');
+            const executeBtn = document.getElementById('executeNowBtn');
+            
+            if (startBtn) {
+                startBtn.addEventListener('click', () => this.startScheduler());
+            }
+            if (stopBtn) {
+                stopBtn.addEventListener('click', () => this.stopScheduler());
+            }
+            if (executeBtn) {
+                executeBtn.addEventListener('click', () => this.executeSchedulerNow());
+            }
+            
+            // 初始化调度配置显示
+            this.loadScheduleSettings();
+            
+            console.log('✅ 定时调度事件监听器设置完成');
+            
+        } catch (error) {
+            console.error('❌ 设置定时调度事件监听器失败:', error);
+        }
+    }
+
+    /**
+     * 处理调度开关切换
+     */
+    async handleScheduleToggle(enabled) {
+        try {
+            console.log(`🔄 调度开关切换: ${enabled}`);
+            
+            // 更新调度器配置
+            if (this.multiTableScheduler) {
+                this.multiTableScheduler.scheduleConfig.enabled = enabled;
+                await this.multiTableScheduler.saveScheduleConfig();
+            }
+            
+            // 显示/隐藏配置区域
+            const configArea = document.getElementById('scheduleConfigArea');
+            if (configArea) {
+                configArea.style.display = enabled ? 'block' : 'none';
+            }
+            
+            // 更新按钮状态
+            this.updateScheduleButtonsState();
+            
+            // 如果禁用了调度，自动停止运行中的调度器
+            if (!enabled && this.multiTableScheduler) {
+                await this.multiTableScheduler.stopScheduler();
+                this.updateSchedulerStatus();
+            }
+            
+        } catch (error) {
+            console.error('❌ 处理调度开关切换失败:', error);
+            this.showToast('设置失败', 'error');
+        }
+    }
+
+    /**
+     * 处理执行时间变更
+     */
+    async handleScheduleTimeChange(time) {
+        try {
+            console.log(`🕐 执行时间变更: ${time}`);
+            
+            if (this.multiTableScheduler) {
+                this.multiTableScheduler.scheduleConfig.startTime = time;
+                await this.multiTableScheduler.saveScheduleConfig();
+            }
+            
+        } catch (error) {
+            console.error('❌ 处理执行时间变更失败:', error);
+        }
+    }
+
+    /**
+     * 处理调度频率变更
+     */
+    async handleScheduleIntervalChange(interval) {
+        try {
+            console.log(`📅 调度频率变更: ${interval}`);
+            
+            if (this.multiTableScheduler) {
+                this.multiTableScheduler.scheduleConfig.interval = interval;
+                await this.multiTableScheduler.saveScheduleConfig();
+            }
+            
+            // 显示/隐藏相关设置
+            const customRow = document.getElementById('customIntervalRow');
+            const weekdaysRow = document.getElementById('weekdaysRow');
+            
+            if (customRow) {
+                customRow.style.display = interval === 'custom' ? 'block' : 'none';
+            }
+            if (weekdaysRow) {
+                weekdaysRow.style.display = interval === 'weekly' ? 'block' : 'none';
+            }
+            
+        } catch (error) {
+            console.error('❌ 处理调度频率变更失败:', error);
+        }
+    }
+
+    /**
+     * 处理自定义间隔变更
+     */
+    async handleCustomIntervalChange(minutes) {
+        try {
+            const interval = parseInt(minutes);
+            if (isNaN(interval) || interval < 1) {
+                this.showToast('请输入有效的分钟数', 'warning');
+                return;
+            }
+            
+            console.log(`⏱️ 自定义间隔变更: ${interval}分钟`);
+            
+            if (this.multiTableScheduler) {
+                this.multiTableScheduler.scheduleConfig.customInterval = interval;
+                await this.multiTableScheduler.saveScheduleConfig();
+            }
+            
+        } catch (error) {
+            console.error('❌ 处理自定义间隔变更失败:', error);
+        }
+    }
+
+    /**
+     * 处理星期选择变更
+     */
+    async handleWeekdaysChange() {
+        try {
+            const selectedWeekdays = [];
+            const weekdayChecks = document.querySelectorAll('.weekday-check:checked');
+            
+            weekdayChecks.forEach(checkbox => {
+                selectedWeekdays.push(parseInt(checkbox.value));
+            });
+            
+            console.log(`📅 星期选择变更:`, selectedWeekdays);
+            
+            if (this.multiTableScheduler) {
+                this.multiTableScheduler.scheduleConfig.weekdays = selectedWeekdays;
+                await this.multiTableScheduler.saveScheduleConfig();
+            }
+            
+        } catch (error) {
+            console.error('❌ 处理星期选择变更失败:', error);
+        }
+    }
+
+    /**
+     * 启动调度器
+     */
+    async startScheduler() {
+        try {
+            console.log('▶️ 启动调度器');
+            this.showToast('正在启动调度器...', 'info');
+            
+            if (!this.multiTableScheduler) {
+                this.showToast('调度器未初始化', 'error');
+                return;
+            }
+            
+            const result = await this.multiTableScheduler.startScheduler();
+            
+            if (result.success) {
+                const nextTime = new Date(result.nextRun).toLocaleString();
+                this.showToast(`调度器启动成功，下次执行: ${nextTime}`, 'success');
+                this.updateSchedulerStatus();
+            } else {
+                this.showToast(`启动失败: ${result.error}`, 'error');
+            }
+            
+        } catch (error) {
+            console.error('❌ 启动调度器失败:', error);
+            this.showToast('启动调度器失败', 'error');
+        }
+    }
+
+    /**
+     * 停止调度器
+     */
+    async stopScheduler() {
+        try {
+            console.log('⏹️ 停止调度器');
+            this.showToast('正在停止调度器...', 'info');
+            
+            if (!this.multiTableScheduler) {
+                this.showToast('调度器未初始化', 'error');
+                return;
+            }
+            
+            const result = await this.multiTableScheduler.stopScheduler();
+            
+            if (result.success) {
+                this.showToast('调度器已停止', 'success');
+                this.updateSchedulerStatus();
+            } else {
+                this.showToast(`停止失败: ${result.error}`, 'error');
+            }
+            
+        } catch (error) {
+            console.error('❌ 停止调度器失败:', error);
+            this.showToast('停止调度器失败', 'error');
+        }
+    }
+
+    /**
+     * 立即执行调度
+     */
+    async executeSchedulerNow() {
+        try {
+            console.log('⚡ 立即执行调度');
+            this.showToast('正在执行调度任务...', 'info');
+            
+            if (!this.multiTableScheduler) {
+                this.showToast('调度器未初始化', 'error');
+                return;
+            }
+            
+            await this.multiTableScheduler.executeScheduledMonitor();
+            this.showToast('调度任务执行完成', 'success');
+            
+        } catch (error) {
+            console.error('❌ 立即执行调度失败:', error);
+            this.showToast(`执行失败: ${error.message}`, 'error');
+        }
+    }
+
+    /**
+     * 加载调度设置
+     */
+    async loadScheduleSettings() {
+        try {
+            console.log('📋 加载调度设置');
+            
+            if (!this.multiTableScheduler) {
+                console.warn('⚠️ 调度器未初始化，跳过设置加载');
+                return;
+            }
+            
+            const config = this.multiTableScheduler.scheduleConfig;
+            
+            // 设置表单值
+            const enableSchedule = document.getElementById('enableSchedule');
+            const scheduleStartTime = document.getElementById('scheduleStartTime');
+            const scheduleInterval = document.getElementById('scheduleInterval');
+            const customInterval = document.getElementById('customInterval');
+            
+            if (enableSchedule) enableSchedule.checked = config.enabled;
+            if (scheduleStartTime) scheduleStartTime.value = config.startTime;
+            if (scheduleInterval) scheduleInterval.value = config.interval;
+            if (customInterval) customInterval.value = config.customInterval;
+            
+            // 设置星期选择
+            config.weekdays.forEach(day => {
+                const checkbox = document.querySelector(`.weekday-check[value="${day}"]`);
+                if (checkbox) checkbox.checked = true;
+            });
+            
+            // 显示/隐藏相关区域
+            const configArea = document.getElementById('scheduleConfigArea');
+            const customRow = document.getElementById('customIntervalRow');
+            const weekdaysRow = document.getElementById('weekdaysRow');
+            
+            if (configArea) configArea.style.display = config.enabled ? 'block' : 'none';
+            if (customRow) customRow.style.display = config.interval === 'custom' ? 'block' : 'none';
+            if (weekdaysRow) weekdaysRow.style.display = config.interval === 'weekly' ? 'block' : 'none';
+            
+            // 更新状态和按钮
+            this.updateSchedulerStatus();
+            this.updateScheduleButtonsState();
+            
+            console.log('✅ 调度设置加载完成');
+            
+        } catch (error) {
+            console.error('❌ 加载调度设置失败:', error);
+        }
+    }
+
+    /**
+     * 更新调度器状态显示
+     */
+    updateSchedulerStatus() {
+        try {
+            if (!this.multiTableScheduler) return;
+            
+            const statusBadge = document.getElementById('schedulerStatusBadge');
+            const nextExecutionTime = document.getElementById('nextExecutionTime');
+            const enabledTablesCount = document.getElementById('enabledTablesCount');
+            const nextExecutionItem = document.getElementById('nextExecutionItem');
+            
+            // 更新状态徽章
+            if (statusBadge) {
+                const isRunning = this.multiTableScheduler.isRunning;
+                statusBadge.textContent = isRunning ? '运行中' : '已停止';
+                statusBadge.className = `status-badge ${isRunning ? 'status-running' : 'status-stopped'}`;
+            }
+            
+            // 更新下次执行时间
+            if (nextExecutionTime && nextExecutionItem) {
+                if (this.multiTableScheduler.scheduleConfig.enabled) {
+                    const nextTime = this.multiTableScheduler.getNextExecutionTime?.();
+                    if (nextTime) {
+                        nextExecutionTime.textContent = new Date(nextTime).toLocaleString();
+                        nextExecutionItem.style.display = 'block';
+                    } else {
+                        nextExecutionItem.style.display = 'none';
+                    }
+                } else {
+                    nextExecutionItem.style.display = 'none';
+                }
+            }
+            
+            // 更新启用表格数量
+            if (enabledTablesCount) {
+                const enabledTables = this.multiTableConfigManager?.getTables({ enabled: true }) || [];
+                enabledTablesCount.textContent = enabledTables.length;
+            }
+            
+        } catch (error) {
+            console.error('❌ 更新调度器状态失败:', error);
+        }
+    }
+
+    /**
+     * 更新调度按钮状态
+     */
+    updateScheduleButtonsState() {
+        try {
+            const startBtn = document.getElementById('startSchedulerBtn');
+            const stopBtn = document.getElementById('stopSchedulerBtn');
+            const executeBtn = document.getElementById('executeNowBtn');
+            
+            const isEnabled = this.multiTableScheduler?.scheduleConfig?.enabled || false;
+            const isRunning = this.multiTableScheduler?.isRunning || false;
+            const hasEnabledTables = (this.multiTableConfigManager?.getTables({ enabled: true }) || []).length > 0;
+            
+            // 启动按钮：调度启用且未运行且有启用的表格时可用
+            if (startBtn) {
+                startBtn.disabled = !isEnabled || isRunning || !hasEnabledTables;
+            }
+            
+            // 停止按钮：调度启用且正在运行时可用
+            if (stopBtn) {
+                stopBtn.disabled = !isEnabled || !isRunning;
+            }
+            
+            // 立即执行按钮：调度启用且有启用的表格时可用
+            if (executeBtn) {
+                executeBtn.disabled = !isEnabled || !hasEnabledTables;
+            }
+            
+        } catch (error) {
+            console.error('❌ 更新调度按钮状态失败:', error);
+        }
     }
 }
 
