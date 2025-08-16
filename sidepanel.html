@@ -121,11 +121,33 @@
 
                 <!-- 批量监控内容 -->
                 <div class="batch-content" id="batchContent" style="display: none;">
+                    <!-- 表格选择器 -->
+                    <div class="table-selector-section">
+                        <div class="section-header">
+                            <h4>选择监控表格</h4>
+                            <span class="section-desc">选择要监控的表格，支持多表格同时监控</span>
+                        </div>
+                        <div class="table-selector-container" id="tableSelectorContainer">
+                            <div class="table-selector-loading" id="tableSelectorLoading">
+                                <div class="loading-spinner"></div>
+                                <span>加载表格配置中...</span>
+                            </div>
+                            <div class="table-list" id="tableSelectorList" style="display: none;">
+                                <!-- 表格列表将在这里动态生成 -->
+                            </div>
+                        </div>
+                        <div class="table-selector-actions">
+                            <button id="selectAllTablesBtn" class="btn btn-text">全选</button>
+                            <button id="deselectAllTablesBtn" class="btn btn-text">全不选</button>
+                            <button id="refreshTablesBtn" class="btn btn-text">刷新</button>
+                        </div>
+                    </div>
+                    
                     <!-- 商品列表加载 -->
                     <div class="product-load-section">
-                        <button id="loadProductsBtn" class="btn btn-secondary">
+                        <button id="loadProductsBtn" class="btn btn-secondary" disabled>
                             <span class="btn-icon">📋</span>
-                            从表格加载商品列表
+                            从选定表格加载商品列表
                         </button>
                         <div class="load-status" id="loadStatus"></div>
                     </div>

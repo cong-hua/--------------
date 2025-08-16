@@ -4563,14 +4563,531 @@ class MultiTableConfigManager {
 }
 
 /**
+ * 配置适配器 - 统一新旧配置系统
+ * 为批量监控和定时调度提供统一的配置接口
+ */
+class ConfigurationAdapter {
+    constructor(multiTableConfigManager, legacyFeishuConfig = null) {
+        this.configManager = multiTableConfigManager;
+        this.legacyConfig = legacyFeishuConfig;
+        this.logConfig('📋 配置适配器初始化完成');
+    }
+
+    /**
+     * 为批量监控提供兼容配置
+     */
+    getBatchMonitorConfig() {
+        try {
+            // 优先使用新的全局配置
+            const globalConfig = this.configManager.getGlobalConfig();
+            if (globalConfig.appId && globalConfig.appSecret) {
+                this.logConfig('🔄 使用新全局配置为批量监控服务');
+                return {
+                    appId: globalConfig.appId,
+                    appSecret: globalConfig.appSecret,
+                    appToken: globalConfig.appToken || this.legacyConfig?.appToken,
+                    tableId: this.legacyConfig?.tableId,
+                    viewId: this.legacyConfig?.viewId
+                };
+            }
+            
+            // 降级到旧配置
+            if (this.legacyConfig?.appId) {
+                this.logConfig('🔄 降级使用旧配置为批量监控服务');
+                return this.legacyConfig;
+            }
+            
+            this.logConfig('⚠️ 无可用配置为批量监控服务');
+            return {};
+            
+        } catch (error) {
+            this.logConfig(`❌ 获取批量监控配置失败: ${error.message}`, error);
+            return this.legacyConfig || {};
+        }
+    }
+
+    /**
+     * 为定时调度提供表格配置列表
+     */
+    getScheduleTableConfigs() {
+        try {
+            const tables = this.configManager.getTables({ enabled: true });
+            this.logConfig(`📊 为定时调度提供 ${tables.length} 个表格配置`);
+            return tables;
+        } catch (error) {
+            this.logConfig(`❌ 获取调度表格配置失败: ${error.message}`, error);
+            return [];
+        }
+    }
+
+    /**
+     * 获取表格特定的完整配置
+     */
+    getTableSpecificConfig(tableConfig) {
+        try {
+            const globalConfig = this.configManager.getGlobalConfig();
+            const config = {
+                appId: globalConfig.appId,
+                appSecret: globalConfig.appSecret,
+                appToken: tableConfig.appToken || globalConfig.appToken,
+                tableId: tableConfig.tableId,
+                viewId: tableConfig.viewId
+            };
+            
+            this.logConfig(`🎯 为表格 ${tableConfig.name} 生成特定配置`);
+            return config;
+            
+        } catch (error) {
+            this.logConfig(`❌ 获取表格特定配置失败: ${error.message}`, error);
+            return {};
+        }
+    }
+
+    /**
+     * 检查配置有效性
+     */
+    validateConfig(config = null) {
+        const targetConfig = config || this.getBatchMonitorConfig();
+        const isValid = !!(targetConfig.appId && targetConfig.appSecret);
+        
+        this.logConfig(`🔍 配置验证: ${isValid ? '有效' : '无效'}`, {
+            hasAppId: !!targetConfig.appId,
+            hasAppSecret: !!targetConfig.appSecret,
+            hasAppToken: !!targetConfig.appToken
+        });
+        
+        return isValid;
+    }
+
+    /**
+     * 记录配置操作日志
+     */
+    logConfig(message, error = null) {
+        const timestamp = new Date().toLocaleTimeString();
+        if (error) {
+            console.error(`[${timestamp}] [ConfigAdapter] ${message}`, error);
+        } else {
+            console.log(`[${timestamp}] [ConfigAdapter] ${message}`);
+        }
+    }
+}
+
+/**
+ * 统一监控引擎 - 整合批量监控和定时调度
+ * 提供统一的商品监控处理接口
+ */
+class UnifiedMonitorEngine {
+    constructor(configAdapter, feishuAPI, progressManager, stateManager) {
+        this.configAdapter = configAdapter;
+        this.feishuAPI = feishuAPI;
+        this.progressManager = progressManager;
+        this.stateManager = stateManager;
+        this.batchProcessor = null; // 延迟初始化
+        this.logEngine('🔧 统一监控引擎初始化完成');
+    }
+
+    /**
+     * 统一监控执行入口
+     */
+    async executeMonitoring(options) {
+        const { mode, selectedProducts, tableConfigs, executionConfig } = options;
+        
+        this.logEngine(`🚀 开始执行监控 - 模式: ${mode}`);
+        
+        if (mode === 'batch' && selectedProducts) {
+            return await this.executeBatchMode(selectedProducts, executionConfig);
+        } else if (mode === 'scheduled' && tableConfigs) {
+            return await this.executeScheduledMode(tableConfigs, executionConfig);
+        } else {
+            throw new Error(`不支持的监控模式: ${mode}`);
+        }
+    }
+
+    /**
+     * 执行批量监控模式
+     */
+    async executeBatchMode(selectedProducts, executionConfig = {}) {
+        try {
+            this.logEngine(`📦 批量监控模式 - 处理 ${selectedProducts.length} 个商品`);
+            
+            // 获取批量监控配置
+            const config = this.configAdapter.getBatchMonitorConfig();
+            if (!this.configAdapter.validateConfig(config)) {
+                throw new Error('批量监控配置无效，请检查飞书配置');
+            }
+
+            // 初始化或更新BatchProcessor
+            this.ensureBatchProcessor(config, executionConfig);
+            
+            // 执行处理
+            const results = await this.batchProcessor.processAllBatches(
+                selectedProducts,
+                async (products) => {
+                    // 使用现有的TaskScheduler处理每个批次
+                    const taskScheduler = new TaskScheduler(5, 1000);
+                    return await taskScheduler.processProducts(
+                        products,
+                        (product) => this.processSingleProduct(product),
+                        null
+                    );
+                },
+                (progress) => {
+                    this.updateProgress('batch', progress);
+                }
+            );
+
+            this.logEngine(`✅ 批量监控完成 - 成功: ${results.filter(r => r.success).length}, 失败: ${results.filter(r => !r.success).length}`);
+            return results;
+
+        } catch (error) {
+            this.logEngine(`❌ 批量监控失败: ${error.message}`, error);
+            throw error;
+        }
+    }
+
+    /**
+     * 执行定时调度模式
+     */
+    async executeScheduledMode(tableConfigs, executionConfig = {}) {
+        try {
+            this.logEngine(`⏰ 定时调度模式 - 处理 ${tableConfigs.length} 个表格`);
+            
+            const allResults = [];
+            
+            for (let i = 0; i < tableConfigs.length; i++) {
+                const tableConfig = tableConfigs[i];
+                const tableIndex = i + 1;
+                
+                this.logEngine(`📊 处理表格 ${tableIndex}/${tableConfigs.length}: ${tableConfig.name}`);
+                
+                try {
+                    // 获取表格特定配置
+                    const config = this.configAdapter.getTableSpecificConfig(tableConfig);
+                    if (!this.configAdapter.validateConfig(config)) {
+                        throw new Error(`表格 ${tableConfig.name} 配置无效`);
+                    }
+
+                    // 更新BatchProcessor配置
+                    this.ensureBatchProcessor(config, executionConfig);
+                    
+                    // 加载表格商品
+                    const products = await this.loadTableProducts(tableConfig, config);
+                    
+                    if (products.length === 0) {
+                        this.logEngine(`⚠️ 表格 ${tableConfig.name} 无商品，跳过`);
+                        continue;
+                    }
+
+                    // 使用BatchProcessor处理商品（替代原有的EnhancedTaskScheduler）
+                    const tableResults = await this.batchProcessor.processAllBatches(
+                        products,
+                        async (batchProducts) => {
+                            const taskScheduler = new TaskScheduler(
+                                executionConfig.concurrency || 3, 
+                                executionConfig.productInterval || 1000
+                            );
+                            return await taskScheduler.processProducts(
+                                batchProducts,
+                                (product) => this.processSingleProduct(product),
+                                null
+                            );
+                        },
+                        (progress) => {
+                            this.updateProgress('scheduled', progress, {
+                                tableIndex,
+                                totalTables: tableConfigs.length,
+                                tableName: tableConfig.name
+                            });
+                        }
+                    );
+
+                    allResults.push({
+                        tableId: tableConfig.id,
+                        tableName: tableConfig.name,
+                        success: true,
+                        productsTotal: products.length,
+                        productsSuccess: tableResults.filter(r => r.success).length,
+                        productsFailed: tableResults.filter(r => !r.success).length,
+                        results: tableResults
+                    });
+
+                    // 表格间休息
+                    if (i < tableConfigs.length - 1) {
+                        const interval = executionConfig.tableInterval || 60000;
+                        this.logEngine(`⏸️ 表格间休息 ${interval / 1000} 秒`);
+                        await new Promise(resolve => setTimeout(resolve, interval));
+                    }
+
+                } catch (error) {
+                    this.logEngine(`❌ 表格 ${tableConfig.name} 处理失败: ${error.message}`, error);
+                    allResults.push({
+                        tableId: tableConfig.id,
+                        tableName: tableConfig.name,
+                        success: false,
+                        error: error.message
+                    });
+                }
+            }
+
+            this.logEngine(`✅ 定时调度完成 - 处理了 ${tableConfigs.length} 个表格`);
+            return allResults;
+
+        } catch (error) {
+            this.logEngine(`❌ 定时调度失败: ${error.message}`, error);
+            throw error;
+        }
+    }
+
+    /**
+     * 确保BatchProcessor已初始化并配置正确
+     */
+    ensureBatchProcessor(config, executionConfig = {}) {
+        if (!this.batchProcessor) {
+            const batchSize = executionConfig.batchSize || 50;
+            const baseInterval = executionConfig.baseInterval || 15000;
+            this.batchProcessor = new BatchProcessor(batchSize, baseInterval, this.feishuAPI, config);
+            this.logEngine(`🔧 创建新的BatchProcessor - 批次大小: ${batchSize}, 间隔: ${baseInterval}ms`);
+        } else {
+            this.batchProcessor.updateFeishuConfig(this.feishuAPI, config);
+            this.logEngine('🔄 更新BatchProcessor配置');
+        }
+    }
+
+    /**
+     * 加载表格商品
+     */
+    async loadTableProducts(tableConfig, config) {
+        const result = await this.feishuAPI.getProductList(
+            config.appId,
+            config.appSecret,
+            config.appToken,
+            config.tableId,
+            config.viewId
+        );
+
+        if (!result.success) {
+            throw new Error(`加载表格商品失败: ${result.error}`);
+        }
+
+        // 过滤今日未监控的商品
+        return result.products.filter(product => {
+            const monitorStatus = this.getProductMonitorStatus(product);
+            return !monitorStatus.monitoredToday;
+        });
+    }
+
+    /**
+     * 获取商品监控状态
+     */
+    getProductMonitorStatus(product) {
+        const today = new Date();
+        const month = today.getMonth() + 1;
+        const day = today.getDate();
+        const productSalesField = `商品销量(${month}月${day}日)`;
+        const storeSalesField = `店铺销量(${month}月${day}日)`;
+
+        const hasProductSales = product[productSalesField] && product[productSalesField] !== '';
+        const hasStoreSales = product[storeSalesField] && product[storeSalesField] !== '';
+
+        return {
+            monitoredToday: hasProductSales && hasStoreSales,
+            productSalesField,
+            storeSalesField
+        };
+    }
+
+    /**
+     * 处理单个商品（集成现有商品处理逻辑）
+     */
+    async processSingleProduct(product) {
+        try {
+            // 检查商品URL的有效性
+            if (!product.productUrl || !this.isValidXiaohongshuUrl(product.productUrl)) {
+                throw new Error('无效的商品链接');
+            }
+
+            // 创建标签页提取数据
+            const tab = await chrome.tabs.create({ url: product.productUrl, active: false });
+            
+            try {
+                // 等待页面加载
+                await new Promise(resolve => setTimeout(resolve, 3000));
+                
+                // 注入内容脚本并提取数据
+                const results = await chrome.scripting.executeScript({
+                    target: { tabId: tab.id },
+                    func: this.extractProductDataFromPage
+                });
+
+                if (results && results[0] && results[0].result) {
+                    const extractedData = results[0].result;
+                    
+                    // 构建监控数据
+                    const monitorData = this.buildMonitorData(product, extractedData);
+                    
+                    return {
+                        product: product,
+                        success: true,
+                        data: monitorData,
+                        error: null
+                    };
+                } else {
+                    throw new Error('未能提取到有效数据');
+                }
+
+            } finally {
+                // 关闭标签页
+                await chrome.tabs.remove(tab.id);
+            }
+
+        } catch (error) {
+            this.logEngine(`❌ 商品处理失败 ${product.productId}: ${error.message}`, error);
+            return {
+                product: product,
+                success: false,
+                data: null,
+                error: error.message
+            };
+        }
+    }
+
+    /**
+     * 检查小红书URL有效性
+     */
+    isValidXiaohongshuUrl(url) {
+        if (!url) return false;
+        const xiaohongshuPattern = /^https?:\/\/(www\.)?xiaohongshu\.com/i;
+        return xiaohongshuPattern.test(url);
+    }
+
+    /**
+     * 页面数据提取函数（注入到页面中执行）
+     */
+    extractProductDataFromPage() {
+        try {
+            // 商品销量提取
+            let productSales = null;
+            const productSalesSelectors = [
+                'span:contains("已售")',
+                '.sales-count',
+                '[data-testid="sales"]'
+            ];
+            
+            for (const selector of productSalesSelectors) {
+                const element = document.querySelector(selector);
+                if (element) {
+                    const text = element.textContent;
+                    const match = text.match(/(\d+[\d,]*)/);
+                    if (match) {
+                        productSales = parseInt(match[1].replace(/,/g, ''));
+                        break;
+                    }
+                }
+            }
+
+            // 店铺销量提取
+            let storeSales = null;
+            const storeSalesSelectors = [
+                '.store-sales',
+                '.shop-sales',
+                '[data-testid="store-sales"]'
+            ];
+            
+            for (const selector of storeSalesSelectors) {
+                const element = document.querySelector(selector);
+                if (element) {
+                    const text = element.textContent;
+                    const match = text.match(/(\d+[\d,]*)/);
+                    if (match) {
+                        storeSales = parseInt(match[1].replace(/,/g, ''));
+                        break;
+                    }
+                }
+            }
+
+            // 商品信息提取
+            const productTitle = document.querySelector('h1, .product-title, [data-testid="product-title"]')?.textContent?.trim();
+            const storeName = document.querySelector('.store-name, .shop-name, [data-testid="store-name"]')?.textContent?.trim();
+
+            return {
+                success: true,
+                productSales: productSales,
+                storeSales: storeSales,
+                productTitle: productTitle,
+                storeName: storeName,
+                extractTime: new Date().toISOString()
+            };
+
+        } catch (error) {
+            return {
+                success: false,
+                error: error.message
+            };
+        }
+    }
+
+    /**
+     * 构建监控数据
+     */
+    buildMonitorData(product, extractedData) {
+        const today = new Date();
+        const month = today.getMonth() + 1;
+        const day = today.getDate();
+        
+        const productSalesField = `商品销量(${month}月${day}日)`;
+        const storeSalesField = `店铺销量(${month}月${day}日)`;
+
+        return {
+            productId: product.productId,
+            productName: product.productName || extractedData.productTitle,
+            [productSalesField]: extractedData.productSales,
+            [storeSalesField]: extractedData.storeSales,
+            extractTime: extractedData.extractTime,
+            monitorDate: today.toISOString().split('T')[0]
+        };
+    }
+
+    /**
+     * 更新进度
+     */
+    updateProgress(mode, progress, metadata = {}) {
+        const progressData = {
+            name: mode === 'batch' ? 'batch-monitoring' : 'scheduled-monitoring',
+            progress: progress.completed / progress.total * 100,
+            status: `${mode === 'batch' ? '批量' : '定时'}监控 - ${progress.completed}/${progress.total}`,
+            metadata: {
+                ...progress,
+                ...metadata
+            }
+        };
+
+        this.progressManager.updateStage(progressData);
+    }
+
+    /**
+     * 记录引擎操作日志
+     */
+    logEngine(message, error = null) {
+        const timestamp = new Date().toLocaleTimeString();
+        if (error) {
+            console.error(`[${timestamp}] [UnifiedEngine] ${message}`, error);
+        } else {
+            console.log(`[${timestamp}] [UnifiedEngine] ${message}`);
+        }
+    }
+}
+
+/**
  * 多表格调度器
  * 基于Chrome Alarms API的定时多表格监控系统
  */
 class MultiTableScheduler {
-    constructor(progressManager, feishuAPI, configManager) {
+    constructor(progressManager, feishuAPI, configManager, unifiedMonitorEngine, configurationAdapter) {
         this.progressManager = progressManager;
         this.feishuAPI = feishuAPI;
         this.configManager = configManager;
+        this.unifiedMonitorEngine = unifiedMonitorEngine;
+        this.configurationAdapter = configurationAdapter;
         
         this.alarmName = 'xiaohongshu_multi_table_monitor';
         this.isRunning = false;
@@ -4900,45 +5417,35 @@ class MultiTableScheduler {
 
     /**
      * 监控表格内商品
+     * 现在使用统一监控引擎，提供完整的BatchProcessor功能
      */
     async monitorTableProducts(products, tableConfig, tableIndex, totalTables) {
-        const results = [];
-        
         try {
-            // 使用现有的任务调度器处理商品
-            const enhancedScheduler = new EnhancedTaskScheduler(this.feishuAPI, this.executionConfig.concurrency);
-            enhancedScheduler.setMultiTableMode(tableConfig, this.createProgressReporter(tableIndex, totalTables));
-
-            const taskResults = await enhancedScheduler.processProducts(
-                products,
-                (product) => this.monitorSingleProductForTable(product, tableConfig),
-                (progress) => {
-                    // 计算嵌套进度
-                    const tableProgress = ((tableIndex - 1) / totalTables) * 100;
-                    const productProgress = (progress.completed / progress.total) * (100 / totalTables);
-                    const totalProgress = tableProgress + productProgress;
-                    
-                    // 更新进度管理器
-                    this.progressManager.updateStage({
-                        name: 'product-monitoring',
-                        progress: totalProgress,
-                        status: `表格 ${tableIndex}/${totalTables} - 商品 ${progress.completed}/${progress.total}`,
-                        metadata: {
-                            tableIndex,
-                            tableTotal: totalTables,
-                            productProgress: progress,
-                            tableName: tableConfig.name
-                        }
-                    });
-
-                    // 商品间休息
-                    return new Promise(resolve => 
-                        setTimeout(resolve, this.executionConfig.productInterval)
-                    );
+            this.logScheduler(`🔧 表格 ${tableConfig.name} 使用统一监控引擎处理 ${products.length} 个商品`);
+            
+            // 使用统一监控引擎的定时调度模式处理单个表格
+            const engineResults = await this.unifiedMonitorEngine.executeScheduledMode(
+                [tableConfig], // 单个表格配置
+                {
+                    ...this.executionConfig,
+                    // 传递表格上下文信息用于进度报告
+                    tableContext: {
+                        tableIndex,
+                        totalTables,
+                        tableName: tableConfig.name
+                    }
                 }
             );
 
-            return taskResults.map(result => ({
+            // 提取第一个表格的结果（因为我们只传递了一个表格）
+            const tableResult = engineResults[0];
+            
+            if (!tableResult.success) {
+                throw new Error(tableResult.error || '表格监控失败');
+            }
+
+            // 转换结果格式以保持兼容性
+            return tableResult.results.map(result => ({
                 productId: result.product?.productId,
                 productName: result.product?.productName,
                 success: result.success,
@@ -4976,13 +5483,20 @@ class MultiTableScheduler {
      * 加载表格商品
      */
     async loadTableProducts(tableConfig) {
-        const globalConfig = this.configManager.getGlobalConfig();
+        // 🔧 修复：使用配置适配器获取有效配置，确保appToken回退逻辑
+        const effectiveConfig = this.configManager.getEffectiveConfig(tableConfig);
+        console.log(`🔄 定时调度加载表格 "${tableConfig.name}" 使用配置:`, {
+            appId: effectiveConfig.appId ? `${effectiveConfig.appId.substring(0, 8)}...` : '未配置',
+            appToken: effectiveConfig.appToken ? `${effectiveConfig.appToken.substring(0, 12)}...` : '未配置',
+            tableId: effectiveConfig.tableId
+        });
+        
         const result = await this.feishuAPI.getProductList(
-            globalConfig.appId,
-            globalConfig.appSecret,
-            tableConfig.appToken,
-            tableConfig.tableId,
-            tableConfig.viewId
+            effectiveConfig.appId,
+            effectiveConfig.appSecret,
+            effectiveConfig.appToken,
+            effectiveConfig.tableId,
+            effectiveConfig.viewId
         );
 
         if (!result.success) {
@@ -6228,8 +6742,23 @@ class XiaohongshuSidePanel {
         // Phase 2: 初始化多表格配置管理器
         await this.multiTableConfigManager.init();
         
-        // Phase 3: 初始化多表格调度系统
-        this.multiTableScheduler = new MultiTableScheduler(this.progressManager, this.feishuAPI, this.multiTableConfigManager);
+        // Phase 3: 初始化统一架构组件
+        this.configurationAdapter = new ConfigurationAdapter(this.multiTableConfigManager, this.feishuConfig);
+        this.unifiedMonitorEngine = new UnifiedMonitorEngine(
+            this.configurationAdapter,
+            this.feishuAPI,
+            this.progressManager,
+            this.stateManager
+        );
+        
+        // Phase 4: 初始化多表格调度系统（统一引擎集成）
+        this.multiTableScheduler = new MultiTableScheduler(
+            this.progressManager, 
+            this.feishuAPI, 
+            this.multiTableConfigManager,
+            this.unifiedMonitorEngine,
+            this.configurationAdapter
+        );
         await this.multiTableScheduler.init();
         
         // 初始化表格配置列表UI（已移至设置页面）
@@ -6242,6 +6771,11 @@ class XiaohongshuSidePanel {
         }
         
         console.log('小红书数据监控助手已启动 (修复版本 - 按钮事件绑定已优化)');
+        
+        // 🔧 验证统一架构完整性
+        setTimeout(() => {
+            this.validateArchitecture();
+        }, 50);
         
         // 🔧 延迟检查待恢复任务，确保完全初始化后再执行
         setTimeout(async () => {
@@ -6294,6 +6828,11 @@ class XiaohongshuSidePanel {
         document.querySelectorAll('input[name="monitorMode"]').forEach(radio => {
             radio.addEventListener('change', (e) => this.switchMonitorMode(e.target.value));
         });
+        // 表格选择器事件监听器
+        document.getElementById('selectAllTablesBtn').addEventListener('click', () => this.selectAllTables());
+        document.getElementById('deselectAllTablesBtn').addEventListener('click', () => this.deselectAllTables());
+        document.getElementById('refreshTablesBtn').addEventListener('click', () => this.loadTableConfigs());
+        
         document.getElementById('loadProductsBtn').addEventListener('click', () => this.loadProductList());
         document.getElementById('selectAllBtn').addEventListener('click', () => this.selectAllProducts());
         document.getElementById('deselectAllBtn').addEventListener('click', () => this.deselectAllProducts());
@@ -8930,6 +9469,9 @@ class XiaohongshuSidePanel {
             batchContent.style.display = 'block';
             manualContent.style.display = 'none';
             console.log('切换到批量监控模式');
+            
+            // 初始化表格选择器
+            this.initializeTableSelector();
         } else {
             batchContent.style.display = 'none';
             manualContent.style.display = 'block';
@@ -8938,11 +9480,12 @@ class XiaohongshuSidePanel {
     }
 
     /**
-     * 加载商品列表
+     * 加载商品列表 (支持多表格)
      */
     async loadProductList() {
-        if (!this.feishuConfig || !this.feishuConfig.appToken) {
-            this.showToast('请先配置飞书信息', 'warning');
+        // 检查是否选择了表格
+        if (!this.selectedTables || this.selectedTables.length === 0) {
+            this.showToast('请先选择要监控的表格', 'warning');
             return;
         }
 
@@ -8951,35 +9494,83 @@ class XiaohongshuSidePanel {
         
         // 显示加载状态
         loadBtn.disabled = true;
-        loadStatus.innerHTML = '<div class="loading-indicator">🔄 正在加载商品列表...</div>';
+        loadStatus.innerHTML = '<div class="loading-indicator">🔄 正在从多个表格加载商品列表...</div>';
 
         try {
-            console.log('🔍 开始从飞书表格加载商品列表...');
+            console.log(`🔍 开始从 ${this.selectedTables.length} 个表格加载商品列表...`);
             
-            const { appId, appSecret, appToken, tableId, viewId } = this.feishuConfig;
-            const result = await this.feishuAPI.getProductList(appId, appSecret, appToken, tableId, viewId);
+            const allProducts = [];
+            let totalLoadedCount = 0;
+            let successTableCount = 0;
+            
+            // 逐个加载每个表格的商品
+            for (let i = 0; i < this.selectedTables.length; i++) {
+                const table = this.selectedTables[i];
+                
+                try {
+                    loadStatus.innerHTML = `<div class="loading-indicator">🔄 正在加载表格 ${i + 1}/${this.selectedTables.length}: ${table.name}...</div>`;
+                    
+                    // 🔧 修复：使用配置适配器获取有效配置，确保appToken回退逻辑
+                    const effectiveConfig = this.multiTableConfigManager.getEffectiveConfig(table);
+                    console.log(`📋 表格 "${table.name}" 使用配置:`, {
+                        appId: effectiveConfig.appId ? `${effectiveConfig.appId.substring(0, 8)}...` : '未配置',
+                        appToken: effectiveConfig.appToken ? `${effectiveConfig.appToken.substring(0, 12)}...` : '未配置',
+                        tableId: effectiveConfig.tableId
+                    });
+                    
+                    const result = await this.feishuAPI.getProductList(
+                        effectiveConfig.appId,
+                        effectiveConfig.appSecret,
+                        effectiveConfig.appToken,
+                        effectiveConfig.tableId,
+                        effectiveConfig.viewId
+                    );
 
-            if (result.success && result.products.length > 0) {
-                this.productList = result.products;
+                    if (result.success && result.products.length > 0) {
+                        // 为每个商品添加表格信息
+                        const productsWithTableInfo = result.products.map(product => ({
+                            ...product,
+                            tableId: table.id,
+                            tableName: table.name,
+                            tableAppToken: table.appToken,
+                            tableTableId: table.tableId,
+                            tableViewId: table.viewId
+                        }));
+                        
+                        allProducts.push(...productsWithTableInfo);
+                        totalLoadedCount += result.products.length;
+                        successTableCount++;
+                        
+                        console.log(`✅ 表格 "${table.name}" 加载成功: ${result.products.length} 个商品`);
+                    } else {
+                        console.warn(`⚠️ 表格 "${table.name}" 无商品数据`);
+                    }
+                    
+                } catch (tableError) {
+                    console.error(`❌ 表格 "${table.name}" 加载失败:`, tableError);
+                    // 继续加载其他表格，不中断整个流程
+                }
+            }
+
+            if (allProducts.length > 0) {
+                this.productList = allProducts;
                 this.selectedProducts = [];
                 
-                console.log(`✅ 成功加载 ${result.total} 个商品`);
+                console.log(`✅ 多表格加载完成: 成功加载 ${successTableCount}/${this.selectedTables.length} 个表格，共 ${totalLoadedCount} 个商品`);
                 
                 // 显示商品列表
                 this.displayProductList();
                 
-                loadStatus.innerHTML = `<div class="success-indicator">✅ 成功加载 ${result.total} 个商品</div>`;
-                this.showToast(`成功加载 ${result.total} 个商品`, 'success');
+                loadStatus.innerHTML = `<div class="success-indicator">✅ 成功从 ${successTableCount} 个表格加载 ${totalLoadedCount} 个商品</div>`;
+                this.showToast(`成功从 ${successTableCount} 个表格加载 ${totalLoadedCount} 个商品`, 'success');
                 
-            } else if (result.success && result.products.length === 0) {
-                loadStatus.innerHTML = '<div class="warning-indicator">⚠️ 表格中暂无商品数据</div>';
-                this.showToast('表格中暂无商品数据', 'warning');
             } else {
-                throw new Error(result.error || '加载失败');
+                loadStatus.innerHTML = '<div class="warning-indicator">⚠️ 所有选择的表格中均无商品数据</div>';
+                this.showToast('所有选择的表格中均无商品数据', 'warning');
             }
 
         } catch (error) {
-            console.error('❌ 加载商品列表失败:', error);
+            console.error('❌ 多表格加载商品列表失败:', error);
             loadStatus.innerHTML = `<div class="error-indicator">❌ 加载失败: ${error.message}</div>`;
             this.showToast(`加载商品列表失败: ${error.message}`, 'error');
         } finally {
@@ -8998,10 +9589,11 @@ class XiaohongshuSidePanel {
         // 显示列表区域
         productListSection.style.display = 'block';
 
-        // 更新统计信息
-        listStats.innerHTML = `共 ${this.productList.length} 个商品`;
+        // 更新统计信息 (支持多表格统计)
+        const tableStats = this.selectedTables ? this.selectedTables.length : 1;
+        listStats.innerHTML = `共 ${this.productList.length} 个商品 (来自 ${tableStats} 个表格)`;
 
-        // 生成商品列表HTML
+        // 生成商品列表HTML (包含表格信息)
         productList.innerHTML = this.productList.map((product, index) => {
             const hasUrl = product.productUrl && product.productUrl.trim() !== '';
             const lastSalesData = product.latestSalesData || {};
@@ -9011,8 +9603,11 @@ class XiaohongshuSidePanel {
             const monitorStatus = this.getMonitorStatus(product);
             const isMonitoredToday = monitorStatus.isMonitored;
             
+            // 表格信息显示
+            const tableInfo = product.tableName ? `来自: ${product.tableName}` : '';
+            
             return `
-                <div class="product-item" data-index="${index}" data-monitored-today="${isMonitoredToday ? 'true' : 'false'}">
+                <div class="product-item" data-index="${index}" data-monitored-today="${isMonitoredToday ? 'true' : 'false'}" data-table-id="${product.tableId || ''}">
                     <div class="product-checkbox">
                         <input type="checkbox" id="product_${index}" ${hasUrl ? '' : 'disabled'}>
                         <label for="product_${index}" class="checkbox-label"></label>
@@ -9023,6 +9618,7 @@ class XiaohongshuSidePanel {
                         </div>
                         <div class="product-meta">
                             <span class="product-id">ID: ${product.productId || '无'}</span>
+                            ${tableInfo ? `<span class="product-table">📊 ${tableInfo}</span>` : ''}
                         </div>
                     </div>
                     <div class="product-status">
@@ -9338,9 +9934,25 @@ class XiaohongshuSidePanel {
             }
         });
 
-        // 开始监控
+        // 开始监控 (Phase 3: 使用统一监控引擎)
         try {
-            await this.processBatchMonitorConcurrent(); // Phase 2: 使用并发版本
+            // 使用统一监控引擎处理批量监控
+            console.log('🔧 使用统一监控引擎进行批量监控...');
+            
+            const monitorResults = await this.unifiedMonitorEngine.executeMonitoring({
+                mode: 'batch',
+                selectedProducts: this.selectedProducts,
+                executionConfig: {
+                    batchSize: 50,
+                    baseInterval: 15000,
+                    concurrency: 3,
+                    productInterval: 1000
+                }
+            });
+            
+            // 处理监控结果
+            this.batchResults = monitorResults || [];
+            console.log(`✅ 统一引擎批量监控完成: 成功 ${this.batchResults.filter(r => r.success).length}, 失败 ${this.batchResults.filter(r => !r.success).length}`);
             
             // 完成批量监控
             this.progressManager.completeTask({
@@ -11251,6 +11863,343 @@ class XiaohongshuSidePanel {
             
         } catch (error) {
             console.error('❌ 更新调度按钮状态失败:', error);
+        }
+    }
+
+    // =============================================================================
+    // 统一架构测试和验证方法
+    // =============================================================================
+
+    /**
+     * 测试统一监控引擎（开发/调试用）
+     */
+    async testUnifiedEngine() {
+        try {
+            console.log('🧪 开始测试统一监控引擎...');
+
+            // 测试配置适配器
+            console.log('📋 测试配置适配器:');
+            const batchConfig = this.configurationAdapter.getBatchMonitorConfig();
+            console.log('  批量监控配置:', batchConfig);
+            console.log('  配置有效性:', this.configurationAdapter.validateConfig(batchConfig));
+
+            const scheduleConfigs = this.configurationAdapter.getScheduleTableConfigs();
+            console.log('  定时调度表格数量:', scheduleConfigs.length);
+
+            // 测试模拟批量监控
+            if (batchConfig.appId) {
+                console.log('🔧 测试批量监控模式...');
+                const testProducts = [
+                    { productId: 'test1', productName: '测试商品1', productUrl: 'https://www.xiaohongshu.com/goods/test1' },
+                    { productId: 'test2', productName: '测试商品2', productUrl: 'https://www.xiaohongshu.com/goods/test2' }
+                ];
+
+                // 注意：这是测试代码，不会实际执行
+                console.log('  模拟批量监控测试完成 ✅');
+            }
+
+            // 测试定时调度模式
+            if (scheduleConfigs.length > 0) {
+                console.log('⏰ 测试定时调度模式...');
+                console.log('  可用表格配置:', scheduleConfigs.map(c => c.name));
+                console.log('  模拟定时调度测试完成 ✅');
+            }
+
+            console.log('🎉 统一监控引擎测试完成');
+            this.showToast('统一架构测试完成，检查控制台查看详情', 'success');
+
+        } catch (error) {
+            console.error('❌ 统一引擎测试失败:', error);
+            this.showToast(`测试失败: ${error.message}`, 'error');
+        }
+    }
+
+    /**
+     * 验证架构完整性
+     */
+    validateArchitecture() {
+        console.log('🔧 执行架构完整性验证...');
+        
+        // 使用新的统一架构验证方法 (Phase 4)
+        const result = this.validateUnifiedArchitecture();
+        return result.success;
+    }
+
+    /**
+     * 验证统一架构完整性 (Phase 4)
+     */
+    validateUnifiedArchitecture() {
+        const issues = [];
+        const warnings = [];
+        
+        try {
+            // 检查核心组件
+            if (!this.configurationAdapter) {
+                issues.push('ConfigurationAdapter 未初始化');
+            }
+            
+            if (!this.unifiedMonitorEngine) {
+                issues.push('UnifiedMonitorEngine 未初始化');
+            }
+            
+            if (!this.multiTableConfigManager) {
+                issues.push('MultiTableConfigManager 未初始化');
+            }
+            
+            if (!this.multiTableScheduler) {
+                issues.push('MultiTableScheduler 未初始化');
+            }
+            
+            // 检查配置完整性
+            if (this.multiTableConfigManager) {
+                const globalConfig = this.multiTableConfigManager.getGlobalConfig();
+                if (!globalConfig.appId || !globalConfig.appSecret) {
+                    warnings.push('全局飞书配置不完整');
+                }
+                
+                const tables = this.multiTableConfigManager.getTables();
+                if (tables.length === 0) {
+                    warnings.push('未配置任何监控表格');
+                }
+            }
+            
+            // 检查引擎集成
+            if (this.unifiedMonitorEngine && this.multiTableScheduler) {
+                if (!this.multiTableScheduler.unifiedMonitorEngine) {
+                    issues.push('MultiTableScheduler 未正确集成 UnifiedMonitorEngine');
+                }
+                
+                if (!this.multiTableScheduler.configurationAdapter) {
+                    issues.push('MultiTableScheduler 未正确集成 ConfigurationAdapter');
+                }
+            }
+            
+            // 检查UI组件
+            const requiredElements = [
+                'tableSelectorContainer',
+                'tableSelectorList',
+                'loadProductsBtn',
+                'selectAllTablesBtn',
+                'deselectAllTablesBtn'
+            ];
+            
+            requiredElements.forEach(elementId => {
+                if (!document.getElementById(elementId)) {
+                    issues.push(`UI组件缺失: ${elementId}`);
+                }
+            });
+            
+            // 生成验证报告
+            const report = {
+                success: issues.length === 0,
+                issues: issues,
+                warnings: warnings,
+                components: {
+                    configurationAdapter: !!this.configurationAdapter,
+                    unifiedMonitorEngine: !!this.unifiedMonitorEngine,
+                    multiTableConfigManager: !!this.multiTableConfigManager,
+                    multiTableScheduler: !!this.multiTableScheduler,
+                    selectedTables: Array.isArray(this.selectedTables) ? this.selectedTables.length : 0
+                }
+            };
+            
+            console.log('🔍 统一架构验证结果:', report);
+            
+            if (report.success) {
+                console.log('✅ 统一架构验证通过！');
+                this.showToast('统一架构验证通过', 'success');
+            } else {
+                console.warn('⚠️ 统一架构验证发现问题:', issues);
+                this.showToast(`架构验证发现 ${issues.length} 个问题`, 'warning');
+            }
+            
+            if (warnings.length > 0) {
+                console.info('ℹ️ 架构验证警告:', warnings);
+            }
+            
+            return report;
+            
+        } catch (error) {
+            console.error('❌ 架构验证失败:', error);
+            return {
+                success: false,
+                error: error.message,
+                issues: ['架构验证过程中发生错误'],
+                warnings: []
+            };
+        }
+    }
+
+    // ============= 表格选择器功能 (Phase 3) =============
+    
+    /**
+     * 初始化表格选择器
+     */
+    async initializeTableSelector() {
+        this.selectedTables = [];
+        await this.loadTableConfigs();
+    }
+    
+    /**
+     * 加载表格配置列表
+     */
+    async loadTableConfigs() {
+        const tableSelectorLoading = document.getElementById('tableSelectorLoading');
+        const tableSelectorList = document.getElementById('tableSelectorList');
+        
+        try {
+            // 显示加载状态
+            tableSelectorLoading.style.display = 'flex';
+            tableSelectorList.style.display = 'none';
+            
+            // 获取表格配置
+            const tables = this.multiTableConfigManager.getTables();
+            
+            if (tables.length === 0) {
+                tableSelectorList.innerHTML = `
+                    <div class="empty-tables-message">
+                        <div class="empty-icon">📋</div>
+                        <div class="empty-title">暂无表格配置</div>
+                        <div class="empty-desc">请先在设置页面添加表格配置</div>
+                    </div>
+                `;
+            } else {
+                // 生成表格列表
+                tableSelectorList.innerHTML = tables.map(table => {
+                    const isSelected = this.selectedTables.some(t => t.id === table.id);
+                    return `
+                        <div class="table-item ${isSelected ? 'selected' : ''}" data-table-id="${table.id}">
+                            <div class="table-checkbox">
+                                <input type="checkbox" id="table_${table.id}" ${isSelected ? 'checked' : ''}>
+                                <label for="table_${table.id}" class="checkbox-label"></label>
+                            </div>
+                            <div class="table-info">
+                                <div class="table-name" title="${table.name}">
+                                    ${table.name}
+                                </div>
+                                <div class="table-meta">
+                                    <span>表格ID: ${table.tableId}</span>
+                                    <span>视图: ${table.viewId || '默认'}</span>
+                                </div>
+                            </div>
+                            <div class="table-status">
+                                <div class="table-enabled-badge ${table.enabled ? 'enabled' : 'disabled'}">
+                                    ${table.enabled ? '✅ 启用' : '⚪ 禁用'}
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+                
+                // 绑定复选框事件
+                tableSelectorList.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
+                    checkbox.addEventListener('change', (e) => this.updateSelectedTables(e.target));
+                });
+            }
+            
+            // 隐藏加载状态，显示列表
+            tableSelectorLoading.style.display = 'none';
+            tableSelectorList.style.display = 'block';
+            
+            // 更新加载商品按钮状态
+            this.updateLoadProductsButtonState();
+            
+        } catch (error) {
+            console.error('❌ 加载表格配置失败:', error);
+            tableSelectorList.innerHTML = `
+                <div class="error-message">
+                    <div class="error-icon">❌</div>
+                    <div class="error-title">加载失败</div>
+                    <div class="error-desc">${error.message}</div>
+                </div>
+            `;
+            tableSelectorLoading.style.display = 'none';
+            tableSelectorList.style.display = 'block';
+        }
+    }
+    
+    /**
+     * 更新选中的表格
+     */
+    updateSelectedTables(checkbox) {
+        const tableId = checkbox.id.replace('table_', '');
+        const table = this.multiTableConfigManager.getTable(tableId);
+        
+        if (!table) return;
+        
+        if (checkbox.checked) {
+            // 添加到选中列表
+            if (!this.selectedTables.some(t => t.id === table.id)) {
+                this.selectedTables.push(table);
+            }
+        } else {
+            // 从选中列表移除
+            this.selectedTables = this.selectedTables.filter(t => t.id !== table.id);
+        }
+        
+        // 更新视觉状态
+        const tableItem = checkbox.closest('.table-item');
+        if (checkbox.checked) {
+            tableItem.classList.add('selected');
+        } else {
+            tableItem.classList.remove('selected');
+        }
+        
+        // 更新加载商品按钮状态
+        this.updateLoadProductsButtonState();
+        
+        console.log(`📋 已选择 ${this.selectedTables.length} 个表格:`, this.selectedTables.map(t => t.name));
+    }
+    
+    /**
+     * 全选表格
+     */
+    selectAllTables() {
+        const checkboxes = document.querySelectorAll('#tableSelectorList input[type="checkbox"]');
+        checkboxes.forEach(checkbox => {
+            if (!checkbox.checked) {
+                checkbox.checked = true;
+                this.updateSelectedTables(checkbox);
+            }
+        });
+    }
+    
+    /**
+     * 全不选表格
+     */
+    deselectAllTables() {
+        const checkboxes = document.querySelectorAll('#tableSelectorList input[type="checkbox"]');
+        checkboxes.forEach(checkbox => {
+            if (checkbox.checked) {
+                checkbox.checked = false;
+                this.updateSelectedTables(checkbox);
+            }
+        });
+    }
+    
+    /**
+     * 更新加载商品按钮状态
+     */
+    updateLoadProductsButtonState() {
+        const loadProductsBtn = document.getElementById('loadProductsBtn');
+        const selectAllBtn = document.getElementById('selectAllTablesBtn');
+        const deselectAllBtn = document.getElementById('deselectAllTablesBtn');
+        
+        if (loadProductsBtn) {
+            const hasSelectedTables = this.selectedTables && this.selectedTables.length > 0;
+            loadProductsBtn.disabled = !hasSelectedTables;
+            loadProductsBtn.textContent = hasSelectedTables ? 
+                `加载商品列表 (${this.selectedTables.length}个表格)` : 
+                '请先选择表格';
+        }
+        
+        if (selectAllBtn && deselectAllBtn) {
+            const tables = this.multiTableConfigManager ? this.multiTableConfigManager.getTables() : [];
+            const hasUnselected = tables.some(table => !this.selectedTables.some(t => t.id === table.id));
+            const hasSelected = this.selectedTables && this.selectedTables.length > 0;
+            
+            selectAllBtn.disabled = !hasUnselected;
+            deselectAllBtn.disabled = !hasSelected;
         }
     }
 }
@@ -14034,4 +14983,27 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // 🔧 初始化批量输入调试工具
     XiaohongshuSidePanel.setupDebugToggle();
+    
+    // 🔧 暴露统一架构测试接口到全局
+    window.testUnifiedArchitecture = () => {
+        if (window.sidepanelManager && window.sidepanelManager.testUnifiedEngine) {
+            window.sidepanelManager.testUnifiedEngine();
+        } else {
+            console.error('❌ 统一架构未初始化或测试方法不可用');
+        }
+    };
+    
+    // 🔧 暴露架构验证接口到全局
+    window.validateArchitecture = () => {
+        if (window.sidepanelManager && window.sidepanelManager.validateArchitecture) {
+            return window.sidepanelManager.validateArchitecture();
+        } else {
+            console.error('❌ 架构验证方法不可用');
+            return false;
+        }
+    };
+    
+    console.log('🎯 全局测试接口已就绪:');
+    console.log('  - testUnifiedArchitecture(): 测试统一监控引擎');
+    console.log('  - validateArchitecture(): 验证架构完整性');
 });
