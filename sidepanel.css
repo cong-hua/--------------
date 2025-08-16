@@ -2344,3 +2344,600 @@ body {
         font-size: 1rem;
     }
 }
+
+/* ==================== Phase 1: 统一进度管理系统 - UI增强 ==================== */
+
+/* 进度条状态样式 */
+.progress-fill.progress-normal {
+    background: linear-gradient(90deg, var(--primary-color), var(--secondary-color));
+    box-shadow: 0 0 10px rgba(37, 99, 235, 0.3);
+}
+
+.progress-fill.progress-error {
+    background: linear-gradient(90deg, var(--error), #E53E3E);
+    box-shadow: 0 0 10px rgba(244, 67, 54, 0.3);
+    animation: pulse-error 1.5s ease-in-out infinite;
+}
+
+.progress-fill.progress-success {
+    background: linear-gradient(90deg, var(--success), #38A169);
+    box-shadow: 0 0 10px rgba(76, 175, 80, 0.3);
+}
+
+/* 进度条动画效果 */
+@keyframes pulse-error {
+    0%, 100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.7;
+    }
+}
+
+@keyframes progress-shimmer {
+    0% {
+        background-position: -200px 0;
+    }
+    100% {
+        background-position: calc(200px + 100%) 0;
+    }
+}
+
+/* 增强的进度条容器 */
+.progress-container {
+    width: 100%;
+    margin: var(--spacing-sm) 0;
+}
+
+.progress-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--spacing-xs);
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+}
+
+.progress-title {
+    font-weight: 500;
+    color: var(--text-primary);
+}
+
+.progress-percent {
+    font-weight: 600;
+    color: var(--primary-color);
+}
+
+.progress-bar.enhanced {
+    height: 6px;
+    background: var(--border-light);
+    border-radius: 3px;
+    overflow: hidden;
+    position: relative;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.progress-fill.enhanced {
+    height: 100%;
+    border-radius: 3px;
+    position: relative;
+    overflow: hidden;
+    transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* 进度条闪烁效果（数据加载时） */
+.progress-fill.loading {
+    background: linear-gradient(
+        90deg,
+        var(--primary-color) 0%,
+        var(--secondary-color) 50%,
+        var(--primary-color) 100%
+    );
+    background-size: 200px 100%;
+    animation: progress-shimmer 2s infinite linear;
+}
+
+/* 进度详情显示 */
+.progress-details {
+    margin-top: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    background: var(--surface);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-light);
+}
+
+.progress-details .current-item {
+    font-size: var(--font-size-sm);
+    color: var(--text-primary);
+    font-weight: 500;
+    margin-bottom: var(--spacing-xs);
+}
+
+.progress-details .progress-stats {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+    display: flex;
+    gap: var(--spacing-sm);
+}
+
+.progress-details .current-table {
+    font-size: var(--font-size-sm);
+    color: var(--text-primary);
+    font-weight: 500;
+    margin-bottom: var(--spacing-xs);
+}
+
+.progress-details .table-progress {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+}
+
+/* 时间信息显示 */
+.progress-time-info {
+    font-size: var(--font-size-xs);
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+/* 多层级进度显示 */
+.multi-level-progress {
+    margin: var(--spacing-sm) 0;
+}
+
+.progress-level {
+    margin-bottom: var(--spacing-sm);
+}
+
+.progress-level:last-child {
+    margin-bottom: 0;
+}
+
+.progress-level-title {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+    margin-bottom: var(--spacing-xs);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.progress-level .progress-bar {
+    height: 4px;
+}
+
+.progress-level.primary .progress-bar {
+    height: 6px;
+}
+
+.progress-level.secondary .progress-bar {
+    height: 3px;
+}
+
+/* 进度状态指示器 */
+.progress-status-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+}
+
+.progress-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--primary-color);
+}
+
+.progress-status-dot.success {
+    background: var(--success);
+}
+
+.progress-status-dot.error {
+    background: var(--error);
+    animation: pulse-error 1.5s ease-in-out infinite;
+}
+
+.progress-status-dot.warning {
+    background: var(--warning);
+}
+
+/* 响应式调整 - 进度组件 */
+@media (max-width: 400px) {
+    .progress-header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--spacing-xs);
+    }
+    
+    .progress-details .progress-stats {
+        flex-direction: column;
+        gap: var(--spacing-xs);
+    }
+    
+    .multi-level-progress {
+        margin: var(--spacing-xs) 0;
+    }
+    
+    .progress-level {
+        margin-bottom: var(--spacing-xs);
+    }
+}
+
+/* Multi-Table Scheduler Styles */
+.multi-table-section {
+    margin-top: var(--spacing-lg);
+}
+
+.multi-table-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-lg);
+}
+
+/* Table Config Section */
+.table-config-section {
+    background: var(--color-surface);
+    border-radius: var(--border-radius);
+    padding: var(--spacing-md);
+    border: 1px solid var(--color-border);
+}
+
+.table-config-section .section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--spacing-md);
+}
+
+.table-config-section h3 {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.table-config-list {
+    min-height: 120px;
+}
+
+.table-config-item {
+    background: white;
+    border-radius: var(--border-radius);
+    padding: var(--spacing-md);
+    margin-bottom: var(--spacing-sm);
+    border: 1px solid var(--color-border);
+    transition: all 0.2s ease;
+}
+
+.table-config-item:hover {
+    border-color: var(--color-primary);
+    box-shadow: 0 2px 8px rgba(52, 152, 219, 0.1);
+}
+
+.table-config-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: var(--spacing-sm);
+}
+
+.table-config-title {
+    font-weight: 600;
+    color: var(--color-text);
+    margin-bottom: 4px;
+}
+
+.table-config-id {
+    font-size: 0.9rem;
+    color: var(--color-text-secondary);
+    font-family: 'Consolas', 'Monaco', monospace;
+}
+
+.table-config-actions {
+    display: flex;
+    gap: var(--spacing-xs);
+}
+
+.table-config-actions .btn {
+    padding: 4px 8px;
+    font-size: 0.8rem;
+}
+
+.table-config-description {
+    color: var(--color-text-secondary);
+    font-size: 0.9rem;
+    margin-bottom: var(--spacing-sm);
+}
+
+.table-config-status {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    font-size: 0.9rem;
+}
+
+.status-indicator {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-success);
+}
+
+.status-indicator.disabled {
+    background: var(--color-text-secondary);
+}
+
+/* Schedule Config Section */
+.schedule-config-section {
+    background: var(--color-surface);
+    border-radius: var(--border-radius);
+    padding: var(--spacing-md);
+    border: 1px solid var(--color-border);
+}
+
+.schedule-config-section h3 {
+    margin: 0 0 var(--spacing-md) 0;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.schedule-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: var(--spacing-md);
+    margin-bottom: var(--spacing-lg);
+}
+
+.schedule-actions {
+    display: flex;
+    gap: var(--spacing-sm);
+    flex-wrap: wrap;
+}
+
+/* Multi-Table Status Section */
+.multi-table-status-section {
+    background: var(--color-surface);
+    border-radius: var(--border-radius);
+    padding: var(--spacing-md);
+    border: 1px solid var(--color-border);
+}
+
+.multi-table-status-section h3 {
+    margin: 0 0 var(--spacing-md) 0;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.overall-progress {
+    margin-bottom: var(--spacing-lg);
+}
+
+.progress-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--spacing-sm);
+}
+
+.progress-title {
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.progress-percentage {
+    font-weight: 600;
+    color: var(--color-primary);
+}
+
+.progress-details {
+    margin-top: var(--spacing-xs);
+    font-size: 0.9rem;
+    color: var(--color-text-secondary);
+}
+
+.table-status-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-sm);
+    margin-bottom: var(--spacing-lg);
+}
+
+.table-status-item {
+    background: white;
+    border-radius: var(--border-radius);
+    padding: var(--spacing-md);
+    border: 1px solid var(--color-border);
+}
+
+.table-status-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--spacing-sm);
+}
+
+.table-status-name {
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.table-status-badge {
+    padding: 2px 8px;
+    border-radius: 12px;
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.table-status-badge.pending {
+    background: var(--color-warning-light);
+    color: var(--color-warning);
+}
+
+.table-status-badge.running {
+    background: var(--color-primary-light);
+    color: var(--color-primary);
+}
+
+.table-status-badge.completed {
+    background: var(--color-success-light);
+    color: var(--color-success);
+}
+
+.table-status-badge.error {
+    background: var(--color-error-light);
+    color: var(--color-error);
+}
+
+.schedule-info {
+    background: var(--color-info-light);
+    border-radius: var(--border-radius);
+    padding: var(--spacing-md);
+    border-left: 4px solid var(--color-info);
+}
+
+.schedule-info-item {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: var(--spacing-xs);
+}
+
+.schedule-info-item:last-child {
+    margin-bottom: 0;
+}
+
+.schedule-info-label {
+    font-weight: 500;
+    color: var(--color-text);
+}
+
+.schedule-info-value {
+    color: var(--color-text-secondary);
+}
+
+/* Modal Styles */
+.modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+}
+
+.modal.show {
+    display: flex;
+}
+
+.modal-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(4px);
+}
+
+.modal-content {
+    position: relative;
+    background: white;
+    border-radius: var(--border-radius-lg);
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);
+    max-width: 500px;
+    width: 90%;
+    max-height: 90vh;
+    overflow: hidden;
+    animation: modalSlideIn 0.3s ease;
+}
+
+@keyframes modalSlideIn {
+    from {
+        opacity: 0;
+        transform: translateY(-50px) scale(0.95);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: var(--spacing-lg);
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-surface);
+}
+
+.modal-header h2 {
+    margin: 0;
+    font-size: 1.3rem;
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.modal-body {
+    padding: var(--spacing-lg);
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-lg);
+    border-top: 1px solid var(--color-border);
+    background: var(--color-surface);
+}
+
+.form-textarea {
+    width: 100%;
+    min-height: 80px;
+    padding: var(--spacing-sm);
+    border: 2px solid var(--color-border);
+    border-radius: var(--border-radius);
+    font-family: inherit;
+    font-size: 0.9rem;
+    transition: border-color 0.2s ease;
+    resize: vertical;
+}
+
+.form-textarea:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(52, 152, 219, 0.1);
+}
+
+.form-label input[type="checkbox"] {
+    margin-right: var(--spacing-xs);
+}
+
+/* Responsive adjustments */
+@media (max-width: 768px) {
+    .schedule-options {
+        grid-template-columns: 1fr;
+    }
+    
+    .schedule-actions {
+        flex-direction: column;
+    }
+    
+    .table-config-header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--spacing-sm);
+    }
+    
+    .modal-content {
+        width: 95%;
+        margin: var(--spacing-md);
+    }
+}

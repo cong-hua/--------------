@@ -209,6 +209,7 @@
             </div>
         </div>
 
+
         <!-- Data Upload Section -->
         <div class="card upload-section">
             <h2 class="section-title">
@@ -278,13 +279,13 @@
             </div>
             
             <div class="settings-body">
-                <!-- 飞书集成配置 -->
+                <!-- 全局飞书配置 -->
                 <div class="settings-card">
                     <div class="card-header">
-                        <div class="card-icon">🚀</div>
+                        <div class="card-icon">🌐</div>
                         <div class="card-title">
-                            <h3>飞书集成</h3>
-                            <p>连接飞书多维表格，实现数据同步</p>
+                            <h3>全局飞书配置</h3>
+                            <p>配置飞书应用认证信息，所有表格共享使用</p>
                         </div>
                     </div>
                     
@@ -297,7 +298,7 @@
                                     <span class="label-required">*</span>
                                 </label>
                                 <div class="input-wrapper">
-                                    <input type="text" id="feishuAppId" class="form-input" placeholder="cli_a8f740f3986fd013" />
+                                    <input type="text" id="globalAppId" class="form-input" placeholder="cli_a8f740f3986fd013" />
                                 </div>
                             </div>
                         </div>
@@ -310,8 +311,8 @@
                                     <span class="label-required">*</span>
                                 </label>
                                 <div class="input-wrapper">
-                                    <input type="password" id="feishuAppSecret" class="form-input" placeholder="•••••••••••••••••" />
-                                    <button type="button" class="input-toggle" id="toggleSecret">👁️</button>
+                                    <input type="password" id="globalAppSecret" class="form-input" placeholder="•••••••••••••••••" />
+                                    <button type="button" class="input-toggle" id="toggleGlobalSecret">👁️</button>
                                 </div>
                             </div>
                         </div>
@@ -320,57 +321,78 @@
                             <div class="form-group">
                                 <label class="form-label">
                                     <span class="label-icon">📊</span>
-                                    <span class="label-text">多维表格ID</span>
-                                    <span class="label-required">*</span>
-                                </label>
-                                <div class="input-wrapper">
-                                    <input type="text" id="feishuAppToken" class="form-input" placeholder="GdkRboIpbauK7VsAOtXcchHgnGd" />
-                                </div>
-                            </div>
-                        </div>
-                        
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label class="form-label">
-                                    <span class="label-icon">📋</span>
-                                    <span class="label-text">表格ID</span>
-                                    <span class="label-required">*</span>
-                                </label>
-                                <div class="input-wrapper">
-                                    <input type="text" id="feishuTableId" class="form-input" placeholder="tblwsKN4iC1vcd" />
-                                </div>
-                            </div>
-                        </div>
-                        
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label class="form-label">
-                                    <span class="label-icon">👁️</span>
-                                    <span class="label-text">视图ID</span>
+                                    <span class="label-text">默认多维表格Token</span>
                                     <span class="label-optional">(可选)</span>
                                 </label>
                                 <div class="input-wrapper">
-                                    <input type="text" id="feishuViewId" class="form-input" placeholder="vewXXXXXXX (可选，不填则使用默认视图)" />
+                                    <input type="text" id="globalAppToken" class="form-input" placeholder="bascnxxxxxxx（可选，表格配置可覆盖此值）" />
                                 </div>
                                 <div class="form-help">
-                                    <span>💡 可选配置，不填写将使用表格的默认视图</span>
+                                    <span>💡 设置默认的多维表格Token，新建表格配置时可选择使用此默认值或指定独立Token</span>
                                 </div>
                             </div>
                         </div>
                         
                         <div class="form-actions">
-                            <button id="testConnectionBtn" class="btn btn-outline">
+                            <button id="testGlobalConnectionBtn" class="btn btn-outline">
                                 <span class="btn-icon">🔗</span>
-                                测试连接
+                                测试认证
                             </button>
-                            <button id="saveConfigBtn" class="btn btn-primary">
+                            <button id="saveGlobalConfigBtn" class="btn btn-primary">
                                 <span class="btn-icon">💾</span>
-                                保存配置
+                                保存全局配置
                             </button>
                         </div>
                         
-                        <div class="connection-status" id="connectionStatus">
-                            <!-- 连接状态显示 -->
+                        <div class="connection-status" id="globalConnectionStatus">
+                            <!-- 全局配置状态显示 -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 表格配置管理 -->
+                <div class="settings-card">
+                    <div class="card-header">
+                        <div class="card-icon">📊</div>
+                        <div class="card-title">
+                            <h3>表格配置管理</h3>
+                            <p>管理多个飞书表格配置，实现多表格监控</p>
+                        </div>
+                    </div>
+                    
+                    <div class="card-content">
+                        <div class="table-config-actions">
+                            <button id="addTableConfigInSettings" class="btn btn-primary">
+                                <span class="btn-icon">➕</span>
+                                添加表格配置
+                            </button>
+                            <button id="refreshTableConfigList" class="btn btn-outline">
+                                <span class="btn-icon">🔄</span>
+                                刷新列表
+                            </button>
+                        </div>
+                        
+                        <div class="table-config-list-container" id="settingsTableConfigList">
+                            <!-- 表格配置列表将在这里动态生成 -->
+                            <div class="empty-state">
+                                <div class="empty-icon">📋</div>
+                                <div class="empty-text">暂无表格配置，点击"添加表格配置"开始设置</div>
+                            </div>
+                        </div>
+                        
+                        <div class="config-summary" id="configSummary" style="display: none;">
+                            <div class="summary-item">
+                                <span class="summary-label">总配置数：</span>
+                                <span class="summary-value" id="totalConfigs">0</span>
+                            </div>
+                            <div class="summary-item">
+                                <span class="summary-label">已启用：</span>
+                                <span class="summary-value" id="enabledConfigs">0</span>
+                            </div>
+                            <div class="summary-item">
+                                <span class="summary-label">已禁用：</span>
+                                <span class="summary-value" id="disabledConfigs">0</span>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -446,6 +468,66 @@
     <div class="loading-overlay" id="loadingOverlay">
         <div class="loading-spinner"></div>
         <div class="loading-text">正在提取数据...</div>
+    </div>
+
+    <!-- Table Config Modal -->
+    <div class="modal" id="tableConfigModal">
+        <div class="modal-overlay" id="tableConfigOverlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="tableConfigModalTitle">添加表格配置</h2>
+                <button id="closeTableConfigBtn" class="close-btn">
+                    <span class="close-icon">×</span>
+                </button>
+            </div>
+            
+            <div class="modal-body">
+                <form id="tableConfigForm">
+                    <div class="form-group">
+                        <label class="form-label">表格名称</label>
+                        <input type="text" id="tableConfigName" class="form-input" placeholder="输入表格名称" required>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label">
+                            多维表格Token
+                            <span class="label-optional">(可选)</span>
+                        </label>
+                        <input type="text" id="tableConfigAppToken" class="form-input" placeholder="bascnxxxxxxx（可选，不填则使用全局默认值）">
+                        <div class="form-help">
+                            <span>💡 如不填写，将使用全局配置中的默认多维表格Token</span>
+                        </div>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label">表格ID</label>
+                        <input type="text" id="tableConfigTableId" class="form-input" placeholder="tbl开头的表格ID" required>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label">视图ID（可选）</label>
+                        <input type="text" id="tableConfigViewId" class="form-input" placeholder="输入视图ID">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label">描述</label>
+                        <textarea id="tableConfigDescription" class="form-textarea" placeholder="输入表格描述" rows="3"></textarea>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label">
+                            <input type="checkbox" id="tableConfigEnabled" checked>
+                            启用此表格
+                        </label>
+                    </div>
+                </form>
+            </div>
+            
+            <div class="modal-footer">
+                <button id="cancelTableConfigBtn" class="btn btn-outline">取消</button>
+                <button id="saveTableConfigBtn" class="btn btn-primary">保存</button>
+            </div>
+        </div>
     </div>
 
     <script src="lib/xlsx.full.min.js"></script>
