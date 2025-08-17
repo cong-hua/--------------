@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "lark-mcp": {
+      "command": "lark-mcp",
+      "args": [
+        "mcp",
+        "-a",
+        "$FEISHU_APP_ID",
+        "-s",
+        "$FEISHU_APP_SECRET",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "FEISHU_APP_ID": "cli_a8f740f3986fd013",
+        "FEISHU_APP_SECRET": "sS3cLyaHZivPfjBAOSf8belscClgaxBI"
+      }
+    }
+  }
+}

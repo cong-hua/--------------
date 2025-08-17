@@ -573,10 +573,7 @@ class BatchInputAdapter {
             return {
                 '商品ID': data.productId || '',
                 '商品名称': data.productName || '未知商品',
-                '商品链接': productUrl ? {
-                    text: data.productName || '商品链接',
-                    link: productUrl
-                } : '',
+                '商品链接': productUrl || '',
                 '商品销量': data.productSales || '',
                 '店铺销量': data.storeSales || '',
                 '采集时间': Date.now()
@@ -709,11 +706,7 @@ class FeishuAPI {
         
         // 🔧 处理链接字段对象格式: {text: "显示文本", link: "链接地址"}
         if (typeof fieldValue === 'object' && fieldValue !== null) {
-            // 检查是否为链接对象格式
-            if (fieldValue.hasOwnProperty('link') && fieldValue.hasOwnProperty('text')) {
-                console.log('✅ 检测到链接对象格式，提取链接:', fieldValue.link);
-                return String(fieldValue.link).trim();
-            }
+            // 移除链接对象处理逻辑，改为纯文本处理
             
             // 🔧 对于其他复杂对象，记录警告并返回null
             console.warn('⚠️ 飞书字段值为复杂对象，无法安全转换:', fieldValue);
@@ -1251,7 +1244,7 @@ class FeishuAPI {
             console.log('✅ 映射商品名称 (文本):', record['商品名称'].length > 30 ? record['商品名称'].substring(0, 27) + '...' : record['商品名称']);
         }
         
-        // 商品链接 - 链接类型 (对象格式)
+        // 商品链接 - 文本类型
         if (excelRow['商品链接']) {
             const linkValue = String(excelRow['商品链接']).trim();
             let finalLink = linkValue;
@@ -1260,16 +1253,9 @@ class FeishuAPI {
                 finalLink = 'https://' + linkValue;
             }
             
-            // 飞书链接字段需要对象格式
-            if (finalLink) {
-                record['商品链接'] = {
-                    text: record['商品名称'] || '商品链接',
-                    link: finalLink
-                };
-            } else {
-                record['商品链接'] = '';
-            }
-            console.log('✅ 映射商品链接 (链接对象):', finalLink.length > 50 ? finalLink.substring(0, 47) + '...' : finalLink);
+            // 飞书文本字段直接设置URL
+            record['商品链接'] = finalLink || '';
+            console.log('✅ 映射商品链接 (文本):', finalLink.length > 50 ? finalLink.substring(0, 47) + '...' : finalLink);
         }
         
         // 店铺名称 - 文本类型
@@ -1506,14 +1492,11 @@ class FeishuAPI {
                     typeValidation.类型错误.push(`${field}: 期望文本，实际${fieldType} (${value})`);
                 }
             } else if (field === '商品链接') {
-                // 链接字段：期望对象格式 {text: "显示文本", link: "链接地址"}
-                if (fieldType === 'object' && value && typeof value.text === 'string' && typeof value.link === 'string') {
-                    typeValidation.文本字段.push(`${field}: 链接对象 {text: "${value.text.length > 15 ? value.text.substring(0, 12) + '...' : value.text}", link: "${value.link.length > 30 ? value.link.substring(0, 27) + '...' : value.link}"}`);
-                } else if (fieldType === 'string') {
-                    // 向后兼容：如果是字符串，也接受
+                // 链接字段：期望文本格式
+                if (fieldType === 'string') {
                     typeValidation.文本字段.push(`${field}: 文本 "${value.length > 20 ? value.substring(0, 17) + '...' : value}"`);
                 } else {
-                    typeValidation.类型错误.push(`${field}: 期望链接对象或文本，实际${fieldType} (${JSON.stringify(value).substring(0, 50)}...)`);
+                    typeValidation.类型错误.push(`${field}: 期望文本，实际${fieldType} (${value})`);
                 }
             } else if (['好评人数', '加购件数', '近3个月销量', '店铺粉丝数'].includes(field)) {
                 // 混合字段：支持文本或数字
@@ -1609,19 +1592,15 @@ class FeishuAPI {
             }
         });
         
-        // 链接字段验证 (飞书链接字段需要对象格式)
+        // 链接字段验证 (飞书文本字段)
         if (record['商品链接'] !== undefined) {
             const linkValue = record['商品链接'];
             const linkType = typeof linkValue;
             
-            if (linkType === 'object' && linkValue && 
-                typeof linkValue.text === 'string' && 
-                typeof linkValue.link === 'string') {
-                // 正确的对象格式，不需要错误
-            } else if (linkType === 'string') {
-                // 向后兼容字符串格式，也接受
+            if (linkType === 'string') {
+                // 文本格式正确
             } else {
-                errors.push(`商品链接必须为链接对象格式或文本格式`);
+                errors.push(`商品链接必须为文本格式`);
             }
         }
         
@@ -1630,9 +1609,7 @@ class FeishuAPI {
             const linkField = record['商品链接'];
             let linkValue = '';
             
-            if (typeof linkField === 'object' && linkField.link) {
-                linkValue = String(linkField.link).trim();
-            } else if (typeof linkField === 'string') {
+            if (typeof linkField === 'string') {
                 linkValue = String(linkField).trim();
             }
             
@@ -7244,6 +7221,9 @@ class XiaohongshuSidePanel {
         // Phase 2: 初始化多表格配置管理器
         await this.multiTableConfigManager.init();
         
+        // 初始化上传表格选择器
+        await this.initializeUploadTableSelector();
+        
         // Phase 3: 初始化统一架构组件
         this.configurationAdapter = new ConfigurationAdapter(this.multiTableConfigManager, this.feishuConfig);
         this.unifiedMonitorEngine = new UnifiedMonitorEngine(
@@ -8924,8 +8904,18 @@ class XiaohongshuSidePanel {
         const label = document.querySelector('.file-input-label');
         label.innerHTML = `<span class="icon">📄</span>${file.name}`;
         
-        uploadBtn.disabled = false;
-        this.showToast('文件选择成功，点击上传数据开始处理', 'success');
+        // 更新上传按钮状态（考虑文件和表格选择）
+        this.updateUploadButtonState();
+        
+        // 检查是否有可用的表格配置
+        const tableSelect = document.getElementById('uploadTargetTableSelect');
+        const hasAvailableTables = tableSelect && tableSelect.options.length > 1; // 排除默认选项
+        
+        if (hasAvailableTables) {
+            this.showToast('文件选择成功，请选择目标表格后开始上传', 'success');
+        } else {
+            this.showToast('文件选择成功，但暂无可用表格，请先在设置中添加表格配置', 'warning');
+        }
     }
 
     /**
@@ -8937,9 +8927,16 @@ class XiaohongshuSidePanel {
             return;
         }
 
-        // 检查飞书配置
+        // 检查全局飞书配置
         if (!this.feishuConfig || !this.feishuConfig.appId) {
             this.showToast('请先配置并保存飞书信息', 'warning');
+            return;
+        }
+
+        // 检查表格选择
+        const tableSelect = document.getElementById('uploadTargetTableSelect');
+        if (!tableSelect || !tableSelect.value) {
+            this.showToast('请选择要上传到的表格', 'warning');
             return;
         }
 
@@ -9029,9 +9026,40 @@ class XiaohongshuSidePanel {
                 throw new Error('没有有效的数据可以上传:\n' + validationErrors.slice(0, 5).join('\n'));
             }
 
-            // 3. 获取现有记录用于去重
-            this.showUploadProgress(50, '检查重复记录...');
-            const { appId, appSecret, appToken, tableId, viewId } = this.feishuConfig;
+            // 3. 获取选中表格的配置
+            this.showUploadProgress(50, '获取表格配置...');
+            const selectedTableId = tableSelect.value;
+            const selectedTableConfig = this.multiTableConfigManager.getTable(selectedTableId);
+            
+            if (!selectedTableConfig) {
+                throw new Error(`选中的表格配置不存在: ${selectedTableId}`);
+            }
+            
+            // 获取有效配置（合并全局配置和表格配置）
+            const effectiveConfig = this.multiTableConfigManager.getEffectiveConfig(selectedTableConfig);
+            const { appId, appSecret, appToken, tableId, viewId } = effectiveConfig;
+            
+            // 验证配置完整性
+            if (!appId || !appSecret) {
+                throw new Error('全局飞书配置不完整，请在设置中配置 App ID 和 App Secret');
+            }
+            
+            if (!appToken) {
+                throw new Error(`表格 "${selectedTableConfig.name}" 未配置多维表格Token，请在设置中配置或设置全局默认Token`);
+            }
+            
+            if (!tableId) {
+                throw new Error(`表格 "${selectedTableConfig.name}" 未配置表格ID，请在设置中配置`);
+            }
+            
+            console.log('📊 使用表格配置:', {
+                表格名称: selectedTableConfig.name,
+                表格ID: tableId,
+                appToken: appToken ? `${appToken.substring(0, 12)}...` : '未配置'
+            });
+
+            // 4. 获取现有记录用于去重
+            this.showUploadProgress(60, '检查重复记录...');
             const existingIds = await this.feishuAPI.getExistingRecords(appId, appSecret, appToken, tableId, '商品ID', viewId);
 
             // 4. 过滤重复记录
@@ -9920,6 +9948,10 @@ class XiaohongshuSidePanel {
             if (result.success) {
                 this.showToast(editingId ? '✅ 表格配置已更新' : '✅ 表格配置已添加', 'success');
                 await this.refreshSettingsTableConfigList();
+                
+                // 刷新上传表格选择器
+                await this.refreshUploadTableSelector();
+                
                 this.closeTableConfigModal();
                 
                 // 更新调度器状态和按钮状态
@@ -9943,6 +9975,10 @@ class XiaohongshuSidePanel {
         try {
             await this.multiTableConfigManager.deleteTableConfig(configId);
             await this.refreshSettingsTableConfigList();
+            
+            // 刷新上传表格选择器
+            await this.refreshUploadTableSelector();
+            
             this.showToast('✅ 表格配置已删除', 'success');
             
             // 更新调度器状态和按钮状态
@@ -12817,6 +12853,103 @@ class XiaohongshuSidePanel {
             selectAllBtn.disabled = !hasUnselected;
             deselectAllBtn.disabled = !hasSelected;
         }
+    }
+    
+    // ============= 上传表格选择器功能 =============
+    
+    /**
+     * 初始化上传表格选择器
+     */
+    async initializeUploadTableSelector() {
+        await this.loadUploadTableOptions();
+        this.bindUploadTableSelectorEvents();
+    }
+    
+    /**
+     * 加载上传表格选择器选项
+     */
+    async loadUploadTableOptions() {
+        const selectElement = document.getElementById('uploadTargetTableSelect');
+        
+        if (!selectElement) {
+            console.warn('❌ 上传表格选择器元素未找到');
+            return;
+        }
+        
+        try {
+            // 获取所有启用的表格配置
+            const tables = this.multiTableConfigManager.getTables({ enabled: true });
+            
+            // 清空现有选项（保留默认选项）
+            selectElement.innerHTML = '<option value="">选择要上传到的表格...</option>';
+            
+            if (tables.length === 0) {
+                selectElement.innerHTML += '<option value="" disabled>暂无可用表格，请先在设置中添加表格配置</option>';
+                return;
+            }
+            
+            // 添加表格选项
+            tables.forEach(table => {
+                const option = document.createElement('option');
+                option.value = table.id;
+                option.textContent = `${table.name} (${table.tableId})`;
+                selectElement.appendChild(option);
+            });
+            
+            console.log(`✅ 加载了 ${tables.length} 个表格配置到上传选择器`);
+            
+            // 如果只有一个表格，自动选中
+            if (tables.length === 1) {
+                selectElement.value = tables[0].id;
+                this.updateUploadButtonState();
+            }
+            
+        } catch (error) {
+            console.error('❌ 加载上传表格选项失败:', error);
+            selectElement.innerHTML = `
+                <option value="" disabled>加载失败: ${error.message}</option>
+                <option value="" disabled>请检查网络连接或刷新页面重试</option>
+            `;
+            
+            // 显示错误提示
+            this.showToast('❌ 加载表格配置失败，请刷新页面重试', 'error');
+        }
+    }
+    
+    /**
+     * 绑定上传表格选择器事件
+     */
+    bindUploadTableSelectorEvents() {
+        const selectElement = document.getElementById('uploadTargetTableSelect');
+        
+        if (selectElement) {
+            selectElement.addEventListener('change', () => {
+                this.updateUploadButtonState();
+            });
+        }
+    }
+    
+    /**
+     * 更新上传按钮状态
+     */
+    updateUploadButtonState() {
+        const fileInput = document.getElementById('excelFileInput');
+        const tableSelect = document.getElementById('uploadTargetTableSelect');
+        const uploadBtn = document.getElementById('uploadDataBtn');
+        
+        if (uploadBtn) {
+            const hasFile = fileInput && fileInput.files && fileInput.files.length > 0;
+            const hasTable = tableSelect && tableSelect.value;
+            
+            uploadBtn.disabled = !(hasFile && hasTable);
+        }
+    }
+    
+    /**
+     * 刷新上传表格选择器（供外部调用）
+     */
+    async refreshUploadTableSelector() {
+        await this.loadUploadTableOptions();
     }
     
     // ============= 🆕 表格间休息时间配置管理 =============

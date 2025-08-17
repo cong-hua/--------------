@@ -248,6 +248,22 @@
                     </label>
                 </div>
                 
+                <!-- 表格选择器 -->
+                <div class="table-selector-group">
+                    <label class="form-label">
+                        <span class="label-icon">📊</span>
+                        <span class="label-text">选择目标表格</span>
+                        <span class="label-required">*</span>
+                    </label>
+                    <select id="uploadTargetTableSelect" class="form-input">
+                        <option value="">选择要上传到的表格...</option>
+                        <!-- 动态生成表格选项 -->
+                    </select>
+                    <div class="form-help">
+                        <span>💡 请选择要上传数据的飞书表格，如无可选项请先在设置中添加表格配置</span>
+                    </div>
+                </div>
+                
                 <button id="uploadDataBtn" class="btn btn-primary" disabled>
                     <span class="btn-icon">⬆️</span>
                     上传数据
