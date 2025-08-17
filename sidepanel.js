@@ -4969,7 +4969,26 @@ class UnifiedMonitorEngine {
         this.progressManager = progressManager;
         this.stateManager = stateManager;
         this.batchProcessor = null; // 延迟初始化
+        
+        // 🔧 新增：确保有标签页池管理器访问权限
+        this.getTabPoolManager = () => {
+            return window.sidepanelManager?.tabPoolManager;
+        };
+        
         this.logEngine('🔧 统一监控引擎初始化完成');
+    }
+
+    /**
+     * 🔧 新增：代理方法 - 使用高性能标签页池进行商品监控
+     */
+    async monitorSingleProductWithPool(product) {
+        // 代理到全局sidepanelManager的方法
+        if (window.sidepanelManager?.monitorSingleProductWithPool) {
+            return await window.sidepanelManager.monitorSingleProductWithPool(product);
+        }
+        
+        // 如果没有全局方法，抛出错误
+        throw new Error('SidepanelManager未初始化或不包含monitorSingleProductWithPool方法');
     }
 
     /**
@@ -5013,7 +5032,7 @@ class UnifiedMonitorEngine {
                     const taskScheduler = new TaskScheduler(5, 1000);
                     return await taskScheduler.processProducts(
                         products,
-                        (product) => this.processSingleProduct(product),
+                        (product) => this.monitorSingleProductWithPool(product),
                         null
                     );
                 },
@@ -5074,7 +5093,7 @@ class UnifiedMonitorEngine {
                             );
                             return await taskScheduler.processProducts(
                                 batchProducts,
-                                (product) => this.processSingleProduct(product),
+                                (product) => this.monitorSingleProductWithPool(product),
                                 null
                             );
                         },
@@ -5183,7 +5202,8 @@ class UnifiedMonitorEngine {
     }
 
     /**
-     * 处理单个商品（集成现有商品处理逻辑）
+     * ⚠️ 已弃用：处理单个商品（集成现有商品处理逻辑）
+     * @deprecated 此方法已被monitorSingleProductWithPool替代，保留仅为兼容性
      */
     async processSingleProduct(product) {
         try {
@@ -5563,45 +5583,96 @@ class MultiTableScheduler {
         try {
             this.logScheduler(`🕛 开始多表格监控 - 共 ${enabledTables.length} 个表格`);
             
+            // 🔧 修复：使用UnifiedMonitorEngine统一处理架构
+            this.logScheduler('🚀 使用统一监控引擎进行高性能处理');
+            
+            // 阶段1：收集所有表格的商品数据
+            this.progressManager.updateStage({
+                name: 'data-collection',
+                progress: 0,
+                status: '正在收集所有表格的商品数据...',
+                metadata: { phase: 'collection' }
+            });
+            
+            const allProducts = [];
             for (let i = 0; i < enabledTables.length; i++) {
                 const table = enabledTables[i];
                 
-                // 更新总体进度
                 this.progressManager.updateStage({
-                    name: 'table-iteration',
-                    progress: (i / enabledTables.length) * 100,
-                    status: `正在监控表格: ${table.name} (${i + 1}/${enabledTables.length})`,
+                    name: 'data-collection',
+                    progress: Math.round((i / enabledTables.length) * 50),
+                    status: `正在加载表格: ${table.name} (${i + 1}/${enabledTables.length})`,
                     metadata: { 
                         tableIndex: i + 1, 
                         tableName: table.name,
                         tableId: table.id 
                     }
                 });
-
-                const tableResult = await this.monitorSingleTable(table, i + 1, enabledTables.length);
-                this.currentExecution.results.push(tableResult);
-                this.currentExecution.tablesCompleted = i + 1;
-
-                // 更新表格配置的最后运行信息
-                await this.configManager.updateTable(table.id, {
-                    lastRunTime: new Date().toISOString(),
-                    lastRunResult: {
-                        success: tableResult.success,
-                        productsSuccess: tableResult.productsSuccess,
-                        productsFailed: tableResult.productsFailed,
-                        duration: tableResult.duration,
-                        error: tableResult.error
-                    }
-                });
-
-                // 表格间休息
-                if (i < enabledTables.length - 1) {
-                    await this.waitWithProgress(
-                        this.executionConfig.tableInterval,
-                        `表格间休息 ${this.executionConfig.tableInterval / 1000} 秒`
-                    );
+                
+                try {
+                    const products = await this.loadTableProducts(table);
+                    
+                    // 标记商品来源表格信息
+                    products.forEach(product => {
+                        product.sourceTable = table;
+                        product.tableConfig = table;
+                        product.tableIndex = i + 1;
+                        product.tableName = table.name;
+                    });
+                    
+                    allProducts.push(...products);
+                    this.logScheduler(`📦 表格 ${table.name} 加载了 ${products.length} 个商品`);
+                    
+                } catch (error) {
+                    this.logScheduler(`❌ 加载表格 ${table.name} 失败: ${error.message}`, error);
+                    // 记录表格加载失败，但继续处理其他表格
+                    this.currentExecution.results.push({
+                        tableId: table.id,
+                        tableName: table.name,
+                        success: false,
+                        error: `加载商品失败: ${error.message}`,
+                        productsTotal: 0,
+                        productsSuccess: 0,
+                        productsFailed: 0
+                    });
                 }
             }
+            
+            this.logScheduler(`📊 总共收集到 ${allProducts.length} 个商品，来自 ${enabledTables.length} 个表格`);
+            
+            if (allProducts.length === 0) {
+                this.logScheduler('⚠️ 没有需要监控的商品，跳过处理');
+                return;
+            }
+            
+            // 阶段2：使用UnifiedMonitorEngine进行高性能处理
+            this.progressManager.updateStage({
+                name: 'unified-processing',
+                progress: 50,
+                status: `正在使用统一引擎处理 ${allProducts.length} 个商品...`,
+                metadata: { 
+                    phase: 'processing',
+                    totalProducts: allProducts.length,
+                    totalTables: enabledTables.length
+                }
+            });
+            
+            const results = await this.unifiedMonitorEngine.executeMonitoring({
+                mode: 'scheduled',
+                selectedProducts: allProducts,
+                tableConfigs: enabledTables,
+                executionConfig: this.executionConfig
+            });
+            
+            // 阶段3：处理结果并按表格分组
+            this.progressManager.updateStage({
+                name: 'result-processing',
+                progress: 90,
+                status: '正在处理监控结果并按表格分组...',
+                metadata: { phase: 'result-processing' }
+            });
+            
+            await this.processScheduledResults(results, enabledTables);
 
             // 监控完成
             this.progressManager.updateStage({
@@ -5632,7 +5703,8 @@ class MultiTableScheduler {
     }
 
     /**
-     * 监控单个表格
+     * ⚠️ 已弃用：监控单个表格
+     * @deprecated 此方法已被UnifiedMonitorEngine.executeMonitoring替代，保留仅为兼容性
      */
     async monitorSingleTable(tableConfig, currentIndex, totalTables) {
         const result = {
@@ -5648,6 +5720,7 @@ class MultiTableScheduler {
         };
 
         try {
+            this.logScheduler(`⚠️ 警告：使用已弃用的monitorSingleTable方法，建议使用UnifiedMonitorEngine`);
             this.logScheduler(`📊 开始监控表格 ${currentIndex}/${totalTables}: ${tableConfig.name}`);
             
             // 切换表格配置
@@ -5706,7 +5779,8 @@ class MultiTableScheduler {
     }
 
     /**
-     * 监控表格内商品
+     * ⚠️ 已弃用：监控表格内商品
+     * @deprecated 此方法已被UnifiedMonitorEngine批量处理架构替代，保留仅为兼容性
      * 修复: 使用已验证的monitorSingleProductWithPool路径
      */
     async monitorTableProducts(products, tableConfig, tableIndex, totalTables) {
@@ -5832,6 +5906,104 @@ class MultiTableScheduler {
             const monitorStatus = this.getProductMonitorStatus(product);
             return !monitorStatus.monitoredToday;
         });
+    }
+
+    /**
+     * 🔧 新增：处理定时调度结果并按表格分组
+     */
+    async processScheduledResults(results, enabledTables) {
+        try {
+            this.logScheduler(`📊 开始处理 ${results.length} 个商品的监控结果`);
+            
+            // 按表格分组结果
+            const resultsByTable = new Map();
+            
+            // 初始化每个表格的结果容器
+            enabledTables.forEach(table => {
+                resultsByTable.set(table.id, {
+                    tableConfig: table,
+                    tableName: table.name,
+                    results: [],
+                    productsTotal: 0,
+                    productsSuccess: 0,
+                    productsFailed: 0,
+                    startTime: Date.now()
+                });
+            });
+            
+            // 分组处理结果
+            results.forEach(result => {
+                if (result.product && result.product.sourceTable) {
+                    const tableId = result.product.sourceTable.id;
+                    const tableData = resultsByTable.get(tableId);
+                    
+                    if (tableData) {
+                        tableData.results.push(result);
+                        tableData.productsTotal++;
+                        
+                        if (result.success) {
+                            tableData.productsSuccess++;
+                        } else {
+                            tableData.productsFailed++;
+                        }
+                    }
+                } else {
+                    this.logScheduler('⚠️ 发现无表格来源信息的结果:', result);
+                }
+            });
+            
+            // 处理每个表格的结果
+            for (const [tableId, tableData] of resultsByTable) {
+                const { tableConfig, results: tableResults } = tableData;
+                
+                this.logScheduler(`📋 处理表格 ${tableConfig.name}: 总计 ${tableData.productsTotal}, 成功 ${tableData.productsSuccess}, 失败 ${tableData.productsFailed}`);
+                
+                // 保存成功的结果到飞书
+                if (tableData.productsSuccess > 0) {
+                    const successResults = tableResults.filter(r => r.success);
+                    try {
+                        await this.saveTableResults(tableConfig, successResults);
+                        this.logScheduler(`💾 表格 ${tableConfig.name} 保存了 ${successResults.length} 个成功结果`);
+                    } catch (saveError) {
+                        this.logScheduler(`❌ 保存表格 ${tableConfig.name} 结果失败: ${saveError.message}`, saveError);
+                    }
+                }
+                
+                // 更新表格配置的最后运行信息
+                const tableResult = {
+                    tableId: tableConfig.id,
+                    tableName: tableConfig.name,
+                    success: tableData.productsSuccess > 0,
+                    productsTotal: tableData.productsTotal,
+                    productsSuccess: tableData.productsSuccess,
+                    productsFailed: tableData.productsFailed,
+                    endTime: Date.now(),
+                    duration: Date.now() - tableData.startTime,
+                    error: tableData.productsTotal === 0 ? '表格无商品数据' : null
+                };
+                
+                this.currentExecution.results.push(tableResult);
+                this.currentExecution.tablesCompleted++;
+                
+                // 更新表格配置
+                await this.configManager.updateTable(tableConfig.id, {
+                    lastRunTime: new Date().toISOString(),
+                    lastRunResult: {
+                        success: tableResult.success,
+                        productsSuccess: tableResult.productsSuccess,
+                        productsFailed: tableResult.productsFailed,
+                        duration: tableResult.duration,
+                        error: tableResult.error
+                    }
+                });
+            }
+            
+            this.logScheduler(`✅ 完成所有表格结果处理，共处理 ${enabledTables.length} 个表格`);
+            
+        } catch (error) {
+            this.logScheduler(`❌ 处理定时调度结果失败: ${error.message}`, error);
+            throw error;
+        }
     }
 
     /**
