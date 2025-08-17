@@ -579,7 +579,7 @@ class BatchInputAdapter {
                 } : '',
                 '商品销量': data.productSales || '',
                 '店铺销量': data.storeSales || '',
-                '采集时间': new Date().toLocaleString('zh-CN')
+                '采集时间': Date.now()
             };
         });
         
@@ -3586,6 +3586,292 @@ class DataConsistencyValidator {
         });
         
         return issues;
+    }
+}
+
+/**
+ * 配置一致性验证器 - 确保监控和存储使用一致的表格配置
+ * 防止因配置不一致导致的数据保存错误
+ */
+class ConfigurationValidator {
+    constructor() {
+        this.validationHistory = [];
+        this.knownTableIds = {
+            监控表格: 'tblj1rlVBsGDk1WS',  // 已知的监控商品表格
+            存储表格: 'tblK0jeQircKDw2g'   // 可能的其他存储表格
+        };
+    }
+
+    /**
+     * 验证配置一致性的主入口
+     */
+    validateConfigurationConsistency(monitorConfig, storageConfig, context = {}) {
+        const validationId = `validation_${Date.now()}`;
+        const validation = {
+            id: validationId,
+            timestamp: new Date().toISOString(),
+            context: context,
+            monitorConfig: this.sanitizeConfig(monitorConfig),
+            storageConfig: this.sanitizeConfig(storageConfig),
+            issues: [],
+            warnings: [],
+            recommendations: [],
+            severity: 'info'
+        };
+
+        console.log('🔍 开始配置一致性验证...', {
+            验证ID: validationId,
+            上下文: context,
+            监控配置来源: monitorConfig?.configSource || '未知',
+            存储配置来源: storageConfig?.configSource || '未知'
+        });
+
+        // 1. 检查表格ID一致性
+        this.validateTableIdConsistency(validation, monitorConfig, storageConfig);
+
+        // 2. 检查应用配置一致性
+        this.validateAppConfigConsistency(validation, monitorConfig, storageConfig);
+
+        // 3. 检查已知问题配置
+        this.validateKnownIssues(validation, monitorConfig, storageConfig);
+
+        // 4. 生成建议
+        this.generateRecommendations(validation);
+
+        // 5. 记录验证历史
+        this.validationHistory.push(validation);
+
+        // 6. 输出验证结果
+        this.reportValidationResults(validation);
+
+        return validation;
+    }
+
+    /**
+     * 验证表格ID一致性
+     */
+    validateTableIdConsistency(validation, monitorConfig, storageConfig) {
+        const monitorTableId = monitorConfig?.tableId;
+        const storageTableId = storageConfig?.tableId;
+
+        if (!monitorTableId || !storageTableId) {
+            validation.issues.push({
+                type: 'missing_table_id',
+                severity: 'error',
+                message: '缺少必要的表格ID配置',
+                details: {
+                    monitor: !!monitorTableId,
+                    storage: !!storageTableId
+                }
+            });
+            validation.severity = 'error';
+            return;
+        }
+
+        if (monitorTableId !== storageTableId) {
+            validation.issues.push({
+                type: 'table_id_mismatch',
+                severity: 'critical',
+                message: '监控和存储使用了不同的表格ID',
+                details: {
+                    monitorTableId,
+                    storageTableId,
+                    expected: this.knownTableIds.监控表格,
+                    impact: '可能导致数据保存到错误的表格中'
+                }
+            });
+            validation.severity = 'critical';
+
+            // 检查是否匹配已知的正确表格
+            if (monitorTableId === this.knownTableIds.监控表格) {
+                validation.recommendations.push({
+                    type: 'fix_storage_config',
+                    priority: 'high',
+                    message: '建议将存储配置的表格ID修正为监控表格ID',
+                    action: `将存储配置的tableId从 ${storageTableId} 修改为 ${monitorTableId}`
+                });
+            } else if (storageTableId === this.knownTableIds.监控表格) {
+                validation.recommendations.push({
+                    type: 'fix_monitor_config',
+                    priority: 'high',
+                    message: '建议将监控配置的表格ID修正为正确的监控表格ID',
+                    action: `将监控配置的tableId从 ${monitorTableId} 修改为 ${storageTableId}`
+                });
+            }
+        } else {
+            validation.warnings.push({
+                type: 'table_id_consistent',
+                severity: 'info',
+                message: '表格ID配置一致',
+                details: { tableId: monitorTableId }
+            });
+        }
+    }
+
+    /**
+     * 验证应用配置一致性
+     */
+    validateAppConfigConsistency(validation, monitorConfig, storageConfig) {
+        const monitorAppToken = monitorConfig?.appToken;
+        const storageAppToken = storageConfig?.appToken;
+
+        if (monitorAppToken && storageAppToken && monitorAppToken !== storageAppToken) {
+            validation.issues.push({
+                type: 'app_token_mismatch',
+                severity: 'warning',
+                message: '监控和存储使用了不同的应用Token',
+                details: {
+                    monitorToken: monitorAppToken ? `${monitorAppToken.substring(0, 12)}...` : '未配置',
+                    storageToken: storageAppToken ? `${storageAppToken.substring(0, 12)}...` : '未配置'
+                }
+            });
+        }
+
+        const monitorAppId = monitorConfig?.appId;
+        const storageAppId = storageConfig?.appId;
+
+        if (monitorAppId && storageAppId && monitorAppId !== storageAppId) {
+            validation.issues.push({
+                type: 'app_id_mismatch',
+                severity: 'warning',
+                message: '监控和存储使用了不同的应用ID',
+                details: {
+                    monitorAppId: monitorAppId ? `${monitorAppId.substring(0, 8)}...` : '未配置',
+                    storageAppId: storageAppId ? `${storageAppId.substring(0, 8)}...` : '未配置'
+                }
+            });
+        }
+    }
+
+    /**
+     * 检查已知问题配置
+     */
+    validateKnownIssues(validation, monitorConfig, storageConfig) {
+        const tableId = monitorConfig?.tableId || storageConfig?.tableId;
+
+        // 检查是否使用了已知的错误表格组合
+        if (tableId === this.knownTableIds.存储表格) {
+            validation.warnings.push({
+                type: 'known_issue_table',
+                severity: 'warning',
+                message: '检测到可能的问题表格配置',
+                details: {
+                    currentTableId: tableId,
+                    recommendedTableId: this.knownTableIds.监控表格,
+                    reason: '该表格ID在之前的使用中可能导致数据保存问题'
+                }
+            });
+
+            validation.recommendations.push({
+                type: 'use_correct_table',
+                priority: 'medium',
+                message: '建议使用已验证的监控表格配置',
+                action: `将表格ID修改为 ${this.knownTableIds.监控表格}`
+            });
+        }
+    }
+
+    /**
+     * 生成配置建议
+     */
+    generateRecommendations(validation) {
+        if (validation.issues.length === 0) {
+            validation.recommendations.push({
+                type: 'configuration_healthy',
+                priority: 'info',
+                message: '配置验证通过，无需修改',
+                action: '继续使用当前配置'
+            });
+        } else {
+            // 根据问题严重程度生成建议
+            const criticalIssues = validation.issues.filter(issue => issue.severity === 'critical');
+            if (criticalIssues.length > 0) {
+                validation.recommendations.unshift({
+                    type: 'immediate_action_required',
+                    priority: 'critical',
+                    message: '发现严重配置问题，建议立即修正',
+                    action: '检查并统一监控与存储的表格配置'
+                });
+            }
+        }
+    }
+
+    /**
+     * 输出验证结果
+     */
+    reportValidationResults(validation) {
+        const { id, issues, warnings, recommendations, severity } = validation;
+
+        if (severity === 'critical') {
+            console.error('🚨 配置一致性验证发现严重问题!', {
+                验证ID: id,
+                严重问题: issues.filter(i => i.severity === 'critical').length,
+                总问题数: issues.length
+            });
+        } else if (issues.length > 0) {
+            console.warn('⚠️ 配置一致性验证发现问题', {
+                验证ID: id,
+                问题数: issues.length,
+                警告数: warnings.length
+            });
+        } else {
+            console.log('✅ 配置一致性验证通过', {
+                验证ID: id,
+                状态: '健康'
+            });
+        }
+
+        // 详细输出问题
+        issues.forEach((issue, index) => {
+            const emoji = issue.severity === 'critical' ? '🔴' : 
+                         issue.severity === 'error' ? '🟠' : '🟡';
+            console.warn(`${emoji} 问题 ${index + 1}: ${issue.message}`, issue.details);
+        });
+
+        // 输出建议
+        recommendations.forEach((rec, index) => {
+            const emoji = rec.priority === 'critical' ? '🚨' : 
+                         rec.priority === 'high' ? '⚡' : 
+                         rec.priority === 'medium' ? '💡' : 'ℹ️';
+            console.log(`${emoji} 建议 ${index + 1}: ${rec.message}`);
+            if (rec.action) {
+                console.log(`   行动: ${rec.action}`);
+            }
+        });
+    }
+
+    /**
+     * 清理配置信息用于日志记录（移除敏感信息）
+     */
+    sanitizeConfig(config) {
+        if (!config) return null;
+        
+        return {
+            configSource: config.configSource,
+            tableId: config.tableId,
+            tableName: config.tableName,
+            appToken: config.appToken ? `${config.appToken.substring(0, 12)}...` : undefined,
+            appId: config.appId ? `${config.appId.substring(0, 8)}...` : undefined,
+            hasAppSecret: !!config.appSecret
+        };
+    }
+
+    /**
+     * 获取验证历史记录
+     */
+    getValidationHistory(limit = 10) {
+        return this.validationHistory.slice(-limit);
+    }
+
+    /**
+     * 检查最近是否有严重的配置问题
+     */
+    hasRecentCriticalIssues(timeRangeMinutes = 30) {
+        const cutoffTime = Date.now() - (timeRangeMinutes * 60 * 1000);
+        
+        return this.validationHistory
+            .filter(v => new Date(v.timestamp).getTime() > cutoffTime)
+            .some(v => v.severity === 'critical');
     }
 }
 
@@ -6751,6 +7037,9 @@ class XiaohongshuSidePanel {
         // Phase 3: 多表格调度系统
         this.multiTableScheduler = null; // 延迟初始化，需要依赖其他组件
         
+        // 🔧 配置一致性验证器 - 防止配置不一致导致的数据保存错误
+        this.configurationValidator = new ConfigurationValidator();
+        
         this.init();
     }
 
@@ -7109,7 +7398,7 @@ class XiaohongshuSidePanel {
             }
             
             // 创建分批处理器和批次管理器
-            this.batchProcessor = new BatchProcessor(50, 15000, this.feishuAPI, this.feishuConfig);
+            this.batchProcessor = new BatchProcessor(50, 15000, this.feishuAPI, this.currentMonitorConfig || this.feishuConfig);
             
             // 从中断点继续处理
             await this.continueFromCheckpoint(recoveredState);
@@ -7314,7 +7603,7 @@ class XiaohongshuSidePanel {
             
             // 初始化批处理器
             if (!this.batchProcessor) {
-                this.batchProcessor = new BatchProcessor(50, 15000, this.feishuAPI, this.feishuConfig);
+                this.batchProcessor = new BatchProcessor(50, 15000, this.feishuAPI, this.currentMonitorConfig || this.feishuConfig);
             }
             
             // 重建批次状态
@@ -9972,6 +10261,34 @@ class XiaohongshuSidePanel {
 
         console.log(`🚀 开始批量监控 ${this.selectedProducts.length} 个商品`);
 
+        // 🔧 核心修复：保存当前监控表格配置，确保监控和保存使用相同配置
+        this.currentMonitorConfig = this.determineMonitorConfig();
+        console.log('📋 监控将使用表格配置:', {
+            配置来源: this.currentMonitorConfig.configSource || '未知',
+            tableId: this.currentMonitorConfig.tableId || '未配置',
+            appToken: this.currentMonitorConfig.appToken ? `${this.currentMonitorConfig.appToken.substring(0, 12)}...` : '未配置',
+            表格名称: this.currentMonitorConfig.tableName || '未知'
+        });
+
+        // 🔧 配置一致性预检验：确保监控配置健康
+        if (this.configurationValidator && this.currentMonitorConfig && this.feishuConfig) {
+            const preValidationResult = this.configurationValidator.validateConfigurationConsistency(
+                this.currentMonitorConfig,  // 监控配置
+                this.feishuConfig,         // 全局配置
+                {
+                    operation: 'startBatchMonitor',
+                    productCount: this.selectedProducts.length,
+                    timestamp: new Date().toISOString()
+                }
+            );
+            
+            // 如果有严重配置问题，提醒用户但不中断操作
+            if (preValidationResult.severity === 'critical') {
+                console.warn('⚠️ 检测到配置一致性问题，但监控将继续进行');
+                console.warn('建议在监控完成后检查数据保存结果');
+            }
+        }
+
         // 创建批量监控任务
         const progressTask = this.progressManager.createTask('batch', {
             total: this.selectedProducts.length,
@@ -10022,6 +10339,65 @@ class XiaohongshuSidePanel {
     }
 
     /**
+     * 🔧 核心修复：确定监控配置来源，确保使用正确的表格配置
+     */
+    determineMonitorConfig() {
+        // 检查是否有选中的表格（多表格监控场景）
+        if (this.selectedTables && this.selectedTables.length > 0) {
+            const currentTable = this.selectedTables[0]; // 使用第一个选中的表格
+            const effectiveConfig = this.multiTableConfigManager.getEffectiveConfig(currentTable);
+            
+            console.log('📋 使用多表格监控配置:', {
+                表格名称: currentTable.name,
+                tableId: effectiveConfig.tableId,
+                来源: '多表格配置管理器'
+            });
+            
+            return {
+                ...effectiveConfig,
+                configSource: '多表格监控',
+                tableName: currentTable.name,
+                originalTable: currentTable
+            };
+        }
+        
+        // 检查选中的商品是否包含表格信息
+        const firstProduct = this.selectedProducts[0];
+        if (firstProduct && firstProduct.tableTableId) {
+            // 商品来自特定表格，尝试获取该表格的配置
+            const tableConfig = this.multiTableConfigManager.getTable(firstProduct.tableId);
+            if (tableConfig) {
+                const effectiveConfig = this.multiTableConfigManager.getEffectiveConfig(tableConfig);
+                
+                console.log('📋 使用商品关联表格配置:', {
+                    表格名称: firstProduct.tableName,
+                    tableId: effectiveConfig.tableId,
+                    来源: '商品关联表格'
+                });
+                
+                return {
+                    ...effectiveConfig,
+                    configSource: '商品关联表格',
+                    tableName: firstProduct.tableName,
+                    originalTable: tableConfig
+                };
+            }
+        }
+        
+        // 回退到全局配置
+        console.log('📋 使用全局配置（回退方案）:', {
+            tableId: this.feishuConfig?.tableId,
+            来源: '全局配置'
+        });
+        
+        return {
+            ...this.feishuConfig,
+            configSource: '全局配置',
+            tableName: '默认表格'
+        };
+    }
+
+    /**
      * 处理批量监控逻辑
      */
     async processBatchMonitor() {
@@ -10054,8 +10430,14 @@ class XiaohongshuSidePanel {
                 this.batchResults.push(monitorResult);
 
                 // 新增：添加到分批上传缓冲区
-                if (this.batchProcessor && this.feishuAPI && this.feishuConfig) {
-                    await this.batchProcessor.addMonitorResult(monitorResult, this.feishuAPI, this.feishuConfig);
+                // 🔧 核心修复：使用当前监控配置而不是全局配置
+                const configToUse = this.currentMonitorConfig || this.feishuConfig;
+                if (this.batchProcessor && this.feishuAPI && configToUse) {
+                    console.log('📤 使用监控配置保存数据:', {
+                        配置来源: configToUse.configSource || '全局配置',
+                        tableId: configToUse.tableId
+                    });
+                    await this.batchProcessor.addMonitorResult(monitorResult, this.feishuAPI, configToUse);
                 }
 
                 console.log(`✅ 商品监控成功: ${product.productName || product.productId}`);
@@ -10746,12 +11128,12 @@ class XiaohongshuSidePanel {
         try {
             // 🔧 新增：初始化分批处理器和状态管理
             if (!this.batchProcessor) {
-                this.batchProcessor = new BatchProcessor(50, 15000, this.feishuAPI, this.feishuConfig);
+                this.batchProcessor = new BatchProcessor(50, 15000, this.feishuAPI, this.currentMonitorConfig || this.feishuConfig);
                 // 恢复本地存储的待上传数据
                 this.batchProcessor.restoreFromLocalStorage();
             } else {
                 // 确保已有实例的配置是最新的
-                this.batchProcessor.updateFeishuConfig(this.feishuAPI, this.feishuConfig);
+                this.batchProcessor.updateFeishuConfig(this.feishuAPI, this.currentMonitorConfig || this.feishuConfig);
             }
             if (!this.stateManager) {
                 this.stateManager = new StateManager();
@@ -10845,7 +11227,7 @@ class XiaohongshuSidePanel {
         
         // 确保BatchProcessor的飞书配置是最新的
         if (this.batchProcessor) {
-            this.batchProcessor.updateFeishuConfig(this.feishuAPI, this.feishuConfig);
+            this.batchProcessor.updateFeishuConfig(this.feishuAPI, this.currentMonitorConfig || this.feishuConfig);
         }
         
         // 创建任务ID并保存初始状态
@@ -13022,9 +13404,16 @@ class BatchProcessor {
             
             // 新增：批量添加成功的结果到上传缓冲区  
             const successResults = results.filter(r => r.success);
-            if (successResults.length > 0 && this.feishuAPI && this.feishuConfig) {
+            // 🔧 核心修复：使用当前监控配置而不是全局配置
+            const configToUse = this.currentMonitorConfig || this.feishuConfig;
+            if (successResults.length > 0 && this.feishuAPI && configToUse) {
+                console.log('📤 批量处理结果使用监控配置:', {
+                    配置来源: configToUse.configSource || '全局配置',
+                    tableId: configToUse.tableId,
+                    成功结果数: successResults.length
+                });
                 for (const result of successResults) {
-                    await this.addMonitorResult(result, this.feishuAPI, this.feishuConfig);
+                    await this.addMonitorResult(result, this.feishuAPI, configToUse);
                 }
             }
             
@@ -13307,13 +13696,146 @@ class BatchProcessor {
         try {
             console.log(`📤 开始上传 ${toUpload.length} 条监控数据...`);
             
-            // 使用现有的飞书上传逻辑
-            const result = await BatchInputAdapter.processExtractedResults(toUpload, feishuAPI, feishuConfig);
+            // 🔧 高优先级修复：配置验证日志和诊断
+            console.log('🔍 配置验证诊断开始...');
+            console.log('📋 当前使用的飞书配置:', {
+                appId: feishuConfig.appId ? `${feishuConfig.appId.substring(0, 8)}...` : '未配置',
+                appSecret: feishuConfig.appSecret ? '已配置' : '未配置',
+                appToken: feishuConfig.appToken ? `${feishuConfig.appToken.substring(0, 12)}...` : '未配置',
+                tableId: feishuConfig.tableId || '未配置',
+                viewId: feishuConfig.viewId || '未配置',
+                完整表格URL: feishuConfig.appToken && feishuConfig.tableId ? 
+                    `https://bytedance.feishu.cn/sheets/${feishuConfig.appToken}?table=${feishuConfig.tableId}` : '无法生成'
+            });
+            
+            // 🔧 表格ID检查：与已知正确表格进行对比
+            const expectedTableId = 'tblj1rlVBsGDk1WS'; // 监控商品的正确表格
+            const currentTableId = feishuConfig.tableId;
+            
+            if (currentTableId !== expectedTableId) {
+                console.warn('🚨 配置不一致警告！');
+                console.warn('⚠️ 当前配置的表格ID与预期不符:', {
+                    当前使用: currentTableId,
+                    预期使用: expectedTableId,
+                    问题: '可能导致数据保存到错误的表格中'
+                });
+                console.warn('💡 建议检查配置来源：是否使用了全局配置而非监控专用配置');
+            } else {
+                console.log('✅ 表格ID配置验证通过，使用正确的监控表格');
+            }
+            
+            // 🔧 配置一致性验证：确保监控和存储配置一致
+            if (this.configurationValidator && this.currentMonitorConfig) {
+                const validationResult = this.configurationValidator.validateConfigurationConsistency(
+                    this.currentMonitorConfig,  // 监控配置
+                    feishuConfig,              // 存储配置
+                    {
+                        operation: 'triggerBatchUpload',
+                        dataCount: toUpload.length,
+                        timestamp: new Date().toISOString()
+                    }
+                );
+                
+                // 如果发现严重配置问题，中断操作
+                if (validationResult.severity === 'critical') {
+                    console.error('🚨 因配置一致性问题中断批量上传操作');
+                    this.uploadBuffer.pending = [...toUpload, ...this.uploadBuffer.pending]; // 重新加入队列
+                    return { 
+                        success: 0, 
+                        failed: toUpload.length, 
+                        errors: [`配置一致性验证失败: ${validationResult.issues.map(i => i.message).join(', ')}`] 
+                    };
+                }
+            }
+            
+            // 🔧 修复：监控数据应该使用时间序列更新，而不是创建新记录
+            console.log('🔄 转换监控数据格式，提取商品ID...');
+            
+            // 预处理监控数据：从productUrl提取商品ID
+            const processedMonitorResults = toUpload.map((result, index) => {
+                if (!result.success || !result.product || !result.product.productUrl) {
+                    console.warn(`⚠️ 跳过无效监控结果 ${index + 1}:`, {
+                        success: result.success,
+                        hasProduct: !!result.product,
+                        hasUrl: !!result.product?.productUrl
+                    });
+                    return result;
+                }
+                
+                // 从URL提取商品ID
+                const productId = BatchInputAdapter.extractProductIdFromUrl(result.product.productUrl);
+                
+                if (!productId) {
+                    console.warn(`⚠️ 无法从URL提取商品ID ${index + 1}:`, result.product.productUrl?.substring(0, 100) + '...');
+                    return result;
+                }
+                
+                console.log(`✅ 监控结果 ${index + 1}: 提取商品ID ${productId}`);
+                
+                // 设置商品ID到product对象中
+                return {
+                    ...result,
+                    product: {
+                        ...result.product,
+                        productId: productId
+                    }
+                };
+            });
+            
+            // 过滤出有效的监控结果（有productId的）
+            const validResults = processedMonitorResults.filter(result => 
+                result.success && result.product && result.product.productId
+            );
+            
+            console.log(`📊 有效监控数据: ${validResults.length}/${toUpload.length}`);
+            
+            if (validResults.length === 0) {
+                console.warn('⚠️ 没有有效的监控数据可以上传');
+                return { success: 0, failed: toUpload.length, errors: ['没有有效的监控数据'] };
+            }
+            
+            // 🔧 修复：直接调用时间序列数据更新方法
+            const { appId, appSecret, appToken, tableId, viewId } = feishuConfig;
+            const result = await feishuAPI.batchUpdateTimeSeriesData(
+                appId, appSecret, appToken, tableId, 
+                validResults,  // 预处理后的监控结果
+                null,          // 使用当前日期
+                viewId
+            );
             
             this.uploadBuffer.lastUploadTime = new Date().toISOString();
-            console.log(`✅ 成功上传 ${toUpload.length} 条数据`);
             
-            return result;
+            // 🔧 修复假成功统计：使用实际API结果而非输入计数
+            const actualSuccess = result.finalResult?.totalSuccess || 0;
+            const actualFailed = result.finalResult?.totalFailed || 0;
+            const totalProcessed = actualSuccess + actualFailed;
+            
+            console.log(`📊 批量更新结果统计:`, {
+                输入数据: validResults.length,
+                实际处理: totalProcessed,
+                成功更新: actualSuccess,
+                更新失败: actualFailed,
+                成功率: totalProcessed > 0 ? `${Math.round(actualSuccess / totalProcessed * 100)}%` : '0%'
+            });
+            
+            if (actualSuccess > 0) {
+                console.log(`✅ 成功更新时间序列数据: ${actualSuccess} 条`);
+            }
+            if (actualFailed > 0) {
+                console.warn(`⚠️ 更新失败: ${actualFailed} 条`);
+                if (result.errors?.length > 0) {
+                    console.warn('失败原因:', result.errors.slice(0, 3).join('; '));
+                }
+            }
+            
+            // 转换返回格式以保持兼容性
+            return {
+                created: 0,  // 监控数据不创建新记录
+                updated: result.finalResult?.totalSuccess || 0,
+                failed: result.finalResult?.totalFailed || 0,
+                errors: result.errors || [],
+                total: validResults.length
+            };
             
         } catch (error) {
             console.error('❌ 分批上传失败:', error);
@@ -13331,6 +13853,15 @@ class BatchProcessor {
                     this.triggerBatchUpload(feishuAPI, feishuConfig);
                 }, 5000);
             }
+            
+            // 返回错误结果以保持兼容性
+            return {
+                created: 0,
+                updated: 0,
+                failed: toUpload.length,
+                errors: [error.message],
+                total: toUpload.length
+            };
             
         } finally {
             this.uploadBuffer.uploading = false;
@@ -14177,7 +14708,7 @@ class TabPoolManager {
         this.poolUsageHistory = []; // 池使用历史
         this.adaptivePoolSize = this.poolSize; // 自适应池大小
         this.maxAdaptiveSize = Math.min(this.poolSize * 2, 10); // 最大自适应大小
-        this.minAdaptiveSize = Math.max(Math.floor(this.poolSize / 2), 3); // 最小自适应大小
+        this.minAdaptiveSize = Math.max(this.poolSize, 5); // 最小自适应大小，确保至少5个标签页
         this.acquisitionQueue = []; // 获取队列
         this.tabPerformanceStats = new Map(); // 标签页性能统计
         this.lastResizeTime = 0; // 上次调整池大小时间
