@@ -430,6 +430,24 @@
                     </div>
                     
                     <div class="card-content">
+                        <!-- 🆕 表格间休息时间设置 -->
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label class="form-label">
+                                    <span class="label-icon">⏱️</span>
+                                    <span class="label-text">表格间休息时间</span>
+                                    <span class="label-required">*</span>
+                                </label>
+                                <div class="input-wrapper">
+                                    <input type="number" id="tableIntervalInput" class="form-input" min="5" max="1800" value="60" step="5">
+                                    <span class="input-unit">秒</span>
+                                </div>
+                                <div class="form-help">
+                                    <span>💡 处理每个表格后的休息时间，范围 5秒 - 30分钟，推荐 60秒。适用于手动批量监控和定时调度</span>
+                                </div>
+                            </div>
+                        </div>
+                        
                         <!-- 启用开关 -->
                         <div class="form-row">
                             <div class="form-group">
@@ -549,6 +567,10 @@
                         
                         <!-- 调度控制按钮 -->
                         <div class="form-actions schedule-actions">
+                            <button id="saveIntervalConfigBtn" class="btn btn-outline">
+                                <span class="btn-icon">💾</span>
+                                保存配置
+                            </button>
                             <button id="startSchedulerBtn" class="btn btn-primary" disabled>
                                 <span class="btn-icon">▶️</span>
                                 启动调度

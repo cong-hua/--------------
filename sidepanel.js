@@ -5105,13 +5105,17 @@ class MultiTableScheduler {
         
         // 执行配置
         this.executionConfig = {
-            tableInterval: 60000,      // 表格间休息时间(ms)
+            tableInterval: 60000,      // 表格间休息时间(ms) - 默认60秒
             productInterval: 1000,     // 商品间休息时间(ms)
             retryFailedTables: true,   // 重试失败的表格
             maxRetries: 3,
             timeoutPerTable: 30 * 60 * 1000, // 单表格超时(30分钟)
             concurrency: 3,            // 并发度
-            skipEmptyTables: true      // 跳过空表格
+            skipEmptyTables: true,     // 跳过空表格
+            
+            // 🆕 表格间休息时间范围控制
+            minTableInterval: 5000,    // 最小休息时间: 5秒
+            maxTableInterval: 1800000  // 最大休息时间: 30分钟 (1800秒)
         };
         
         // 通知配置
@@ -5417,41 +5421,75 @@ class MultiTableScheduler {
 
     /**
      * 监控表格内商品
-     * 现在使用统一监控引擎，提供完整的BatchProcessor功能
+     * 修复: 使用已验证的monitorSingleProductWithPool路径
      */
     async monitorTableProducts(products, tableConfig, tableIndex, totalTables) {
         try {
-            this.logScheduler(`🔧 表格 ${tableConfig.name} 使用统一监控引擎处理 ${products.length} 个商品`);
+            this.logScheduler(`🔧 表格 ${tableConfig.name} 使用已验证的监控路径处理 ${products.length} 个商品`);
             
-            // 使用统一监控引擎的定时调度模式处理单个表格
-            const engineResults = await this.unifiedMonitorEngine.executeScheduledMode(
-                [tableConfig], // 单个表格配置
-                {
-                    ...this.executionConfig,
-                    // 传递表格上下文信息用于进度报告
-                    tableContext: {
-                        tableIndex,
-                        totalTables,
-                        tableName: tableConfig.name
-                    }
+            const results = [];
+            
+            // 逐个处理商品，使用已验证的路径
+            for (let i = 0; i < products.length; i++) {
+                const product = products[i];
+                
+                this.logScheduler(`📊 监控表格 ${tableConfig.name} 第 ${i + 1}/${products.length} 个商品: ${product.productName || product.productId}`);
+                
+                // 更新进度（如果sidepanelManager可用）
+                if (window.sidepanelManager?.progressManager) {
+                    window.sidepanelManager.progressManager.updateStage({
+                        name: 'scheduled-product-processing',
+                        progress: Math.round((i / products.length) * 100),
+                        status: `表格 ${tableConfig.name}: 监控 ${product.productName || product.productId} (${i + 1}/${products.length})`,
+                        metadata: {
+                            tableIndex,
+                            totalTables,
+                            tableName: tableConfig.name,
+                            currentProductIndex: i + 1,
+                            totalProducts: products.length,
+                            currentProduct: product
+                        }
+                    });
                 }
-            );
-
-            // 提取第一个表格的结果（因为我们只传递了一个表格）
-            const tableResult = engineResults[0];
-            
-            if (!tableResult.success) {
-                throw new Error(tableResult.error || '表格监控失败');
+                
+                try {
+                    // 使用已验证的monitorSingleProductWithPool函数
+                    const result = await window.sidepanelManager.monitorSingleProductWithPool(product);
+                    
+                    results.push({
+                        productId: product.productId,
+                        productName: product.productName,
+                        success: true,
+                        data: result,
+                        error: null
+                    });
+                    
+                    this.logScheduler(`✅ 商品监控成功: ${product.productName || product.productId}`);
+                    
+                } catch (error) {
+                    this.logScheduler(`❌ 商品监控失败: ${product.productName || product.productId} - ${error.message}`);
+                    
+                    results.push({
+                        productId: product.productId,
+                        productName: product.productName,
+                        success: false,
+                        data: null,
+                        error: error.message
+                    });
+                }
+                
+                // 商品间添加间隔，避免过快请求
+                if (i < products.length - 1) {
+                    await new Promise(resolve => setTimeout(resolve, this.executionConfig.productInterval || 1000));
+                }
             }
-
-            // 转换结果格式以保持兼容性
-            return tableResult.results.map(result => ({
-                productId: result.product?.productId,
-                productName: result.product?.productName,
-                success: result.success,
-                data: result.data,
-                error: result.error
-            }));
+            
+            const successCount = results.filter(r => r.success).length;
+            const failureCount = results.filter(r => !r.success).length;
+            
+            this.logScheduler(`✅ 表格 ${tableConfig.name} 监控完成: 成功 ${successCount}, 失败 ${failureCount}`);
+            
+            return results;
 
         } catch (error) {
             this.logScheduler(`❌ 表格 ${tableConfig.name} 商品监控失败: ${error.message}`, error);
@@ -5466,8 +5504,8 @@ class MultiTableScheduler {
         const globalConfig = this.configManager.getGlobalConfig();
         
         // 更新全局飞书配置（这里假设有一个全局的飞书配置更新方法）
-        if (window.xiaohongshuMonitor) {
-            window.xiaohongshuMonitor.feishuConfig = {
+        if (window.sidepanelManager) {
+            window.sidepanelManager.feishuConfig = {
                 appId: globalConfig.appId,
                 appSecret: globalConfig.appSecret,
                 appToken: tableConfig.appToken,
@@ -5541,8 +5579,8 @@ class MultiTableScheduler {
      */
     async monitorSingleProductForTable(product, tableConfig) {
         // 复用现有的单商品监控逻辑
-        if (window.xiaohongshuMonitor?.monitorSingleProductWithPool) {
-            return await window.xiaohongshuMonitor.monitorSingleProductWithPool(product);
+        if (window.sidepanelManager?.monitorSingleProductWithPool) {
+            return await window.sidepanelManager.monitorSingleProductWithPool(product);
         } else {
             throw new Error('单商品监控方法不可用');
         }
@@ -5665,9 +5703,9 @@ class MultiTableScheduler {
         }
 
         // Toast通知（如果侧边栏开启）
-        if (methods.includes('toast') && window.xiaohongshuMonitor) {
+        if (methods.includes('toast') && window.sidepanelManager) {
             const toastType = type === 'error' ? 'error' : type === 'start' ? 'info' : 'success';
-            window.xiaohongshuMonitor.showToast(message, toastType);
+            window.sidepanelManager.showToast(message, toastType);
         }
     }
 
@@ -6786,6 +6824,17 @@ class XiaohongshuSidePanel {
                 console.error('❌ 延迟任务检查失败:', error);
             }
         }, 100);
+        
+        // 🆕 初始化表格间休息时间配置
+        setTimeout(async () => {
+            try {
+                await this.loadExecutionConfigFromStorage();
+                this.initializeIntervalSettings();
+                console.log('✅ 表格间休息时间配置初始化完成');
+            } catch (error) {
+                console.error('❌ 表格间休息时间配置初始化失败:', error);
+            }
+        }, 150);
     }
 
     /**
@@ -9550,6 +9599,26 @@ class XiaohongshuSidePanel {
                     console.error(`❌ 表格 "${table.name}" 加载失败:`, tableError);
                     // 继续加载其他表格，不中断整个流程
                 }
+                
+                // 🆕 表格间休息逻辑（最后一个表格不需要休息）
+                if (i < this.selectedTables.length - 1) {
+                    const restTime = this.multiTableScheduler?.executionConfig?.tableInterval || 60000;
+                    console.log(`⏱️ 表格间休息 ${restTime/1000} 秒...`);
+                    
+                    // 显示休息状态
+                    loadStatus.innerHTML = `
+                        <div class="loading-indicator">
+                            ⏱️ 表格间休息中... (${restTime/1000}秒)
+                            <div class="rest-info">
+                                <div>已完成: ${i + 1}/${this.selectedTables.length} 个表格</div>
+                                <div>下一个: ${this.selectedTables[i + 1].name}</div>
+                            </div>
+                        </div>
+                    `;
+                    
+                    // 执行休息
+                    await new Promise(resolve => setTimeout(resolve, restTime));
+                }
             }
 
             if (allProducts.length > 0) {
@@ -9934,31 +10003,15 @@ class XiaohongshuSidePanel {
             }
         });
 
-        // 开始监控 (Phase 3: 使用统一监控引擎)
+        // 开始监控 (修复: 使用5并发架构)
         try {
-            // 使用统一监控引擎处理批量监控
-            console.log('🔧 使用统一监控引擎进行批量监控...');
+            console.log('🔧 启动5并发批量监控架构...');
             
-            const monitorResults = await this.unifiedMonitorEngine.executeMonitoring({
-                mode: 'batch',
-                selectedProducts: this.selectedProducts,
-                executionConfig: {
-                    batchSize: 50,
-                    baseInterval: 15000,
-                    concurrency: 3,
-                    productInterval: 1000
-                }
-            });
+            // 🚀 核心修复: 调用正确的并发处理方法
+            await this.processBatchMonitorConcurrent();
             
-            // 处理监控结果
-            this.batchResults = monitorResults || [];
-            console.log(`✅ 统一引擎批量监控完成: 成功 ${this.batchResults.filter(r => r.success).length}, 失败 ${this.batchResults.filter(r => !r.success).length}`);
+            console.log('✅ 5并发批量监控完成');
             
-            // 完成批量监控
-            this.progressManager.completeTask({
-                message: `批量监控完成！处理了 ${this.selectedProducts.length} 个商品`,
-                results: this.batchResults
-            });
         } catch (error) {
             console.error('❌ 批量监控异常:', error);
             this.progressManager.handleError(error, true);
@@ -12200,6 +12253,180 @@ class XiaohongshuSidePanel {
             
             selectAllBtn.disabled = !hasUnselected;
             deselectAllBtn.disabled = !hasSelected;
+        }
+    }
+    
+    // ============= 🆕 表格间休息时间配置管理 =============
+    
+    /**
+     * 初始化表格间休息时间配置界面
+     */
+    initializeIntervalSettings() {
+        const input = document.getElementById('tableIntervalInput');
+        const saveBtn = document.getElementById('saveIntervalConfigBtn');
+        
+        if (!input || !saveBtn) {
+            console.warn('表格间休息时间配置界面元素未找到');
+            return;
+        }
+        
+        // 加载当前配置
+        this.loadCurrentIntervalConfig();
+        
+        // 绑定保存按钮事件
+        saveBtn.addEventListener('click', () => {
+            this.saveIntervalConfig();
+        });
+        
+        // 绑定输入验证事件
+        input.addEventListener('input', () => {
+            this.validateIntervalInput(input);
+        });
+        
+        // 绑定键盘事件（回车键保存）
+        input.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                this.saveIntervalConfig();
+            }
+        });
+    }
+    
+    /**
+     * 加载当前的表格间休息时间配置到界面
+     */
+    loadCurrentIntervalConfig() {
+        const input = document.getElementById('tableIntervalInput');
+        if (!input) return;
+        
+        try {
+            // 从MultiTableScheduler获取当前配置
+            const currentInterval = this.multiTableScheduler?.executionConfig?.tableInterval || 60000;
+            const seconds = Math.round(currentInterval / 1000);
+            
+            input.value = seconds;
+            console.log(`📂 已加载表格间休息时间配置: ${seconds}秒`);
+            
+        } catch (error) {
+            console.error('❌ 加载表格间休息时间配置失败:', error);
+            input.value = 60; // 默认60秒
+        }
+    }
+    
+    /**
+     * 保存表格间休息时间配置
+     */
+    async saveIntervalConfig() {
+        const input = document.getElementById('tableIntervalInput');
+        if (!input) return;
+        
+        try {
+            const seconds = parseInt(input.value);
+            const milliseconds = this.validateAndConvertInterval(seconds);
+            
+            // 更新MultiTableScheduler配置
+            if (this.multiTableScheduler) {
+                this.multiTableScheduler.executionConfig.tableInterval = milliseconds;
+                
+                // 保存到本地存储
+                await this.saveExecutionConfigToStorage();
+                
+                console.log(`💾 表格间休息时间已保存: ${seconds}秒 (${milliseconds}ms)`);
+                this.showToast(`表格间休息时间已保存: ${seconds}秒`, 'success');
+                
+            } else {
+                throw new Error('MultiTableScheduler 未初始化');
+            }
+            
+        } catch (error) {
+            console.error('❌ 保存表格间休息时间配置失败:', error);
+            this.showToast(`保存失败: ${error.message}`, 'error');
+        }
+    }
+    
+    /**
+     * 验证并转换间隔时间
+     * @param {number} seconds 秒数
+     * @returns {number} 毫秒数
+     */
+    validateAndConvertInterval(seconds) {
+        if (isNaN(seconds) || seconds < 5) {
+            throw new Error('休息时间不能小于5秒');
+        }
+        
+        if (seconds > 1800) {
+            throw new Error('休息时间不能大于30分钟');
+        }
+        
+        return seconds * 1000;
+    }
+    
+    /**
+     * 验证输入框的值
+     * @param {HTMLInputElement} input 输入框元素
+     */
+    validateIntervalInput(input) {
+        try {
+            const seconds = parseInt(input.value);
+            this.validateAndConvertInterval(seconds);
+            
+            // 移除错误样式
+            input.classList.remove('input-error');
+            
+        } catch (error) {
+            // 添加错误样式
+            input.classList.add('input-error');
+        }
+    }
+    
+    /**
+     * 保存执行配置到本地存储
+     */
+    async saveExecutionConfigToStorage() {
+        if (!this.multiTableScheduler) return;
+        
+        try {
+            const config = this.multiTableScheduler.executionConfig;
+            await chrome.storage.local.set({
+                'table_interval_config_v1': {
+                    tableInterval: config.tableInterval,
+                    minTableInterval: config.minTableInterval,
+                    maxTableInterval: config.maxTableInterval,
+                    lastUpdated: new Date().toISOString()
+                }
+            });
+            
+            console.log('💾 执行配置已保存到本地存储');
+            
+        } catch (error) {
+            console.error('❌ 保存执行配置到本地存储失败:', error);
+            throw error;
+        }
+    }
+    
+    /**
+     * 从本地存储加载执行配置
+     */
+    async loadExecutionConfigFromStorage() {
+        try {
+            const result = await chrome.storage.local.get(['table_interval_config_v1']);
+            
+            if (result.table_interval_config_v1) {
+                const savedConfig = result.table_interval_config_v1;
+                
+                if (this.multiTableScheduler) {
+                    // 更新配置，但保持其他配置项不变
+                    this.multiTableScheduler.executionConfig.tableInterval = savedConfig.tableInterval || 60000;
+                    this.multiTableScheduler.executionConfig.minTableInterval = savedConfig.minTableInterval || 5000;
+                    this.multiTableScheduler.executionConfig.maxTableInterval = savedConfig.maxTableInterval || 1800000;
+                    
+                    console.log('📂 执行配置已从本地存储加载');
+                }
+            } else {
+                console.log('📂 未找到保存的执行配置，使用默认值');
+            }
+            
+        } catch (error) {
+            console.error('❌ 从本地存储加载执行配置失败:', error);
         }
     }
 }
