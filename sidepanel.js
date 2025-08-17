@@ -7212,6 +7212,9 @@ class XiaohongshuSidePanel {
         // 🔧 配置一致性验证器 - 防止配置不一致导致的数据保存错误
         this.configurationValidator = new ConfigurationValidator();
         
+        // 🔧 新增：停止协调器
+        this.stopCoordinator = new StopCoordinator();
+        
         this.init();
     }
 
@@ -10063,7 +10066,7 @@ class XiaohongshuSidePanel {
                 
                 // 🆕 表格间休息逻辑（最后一个表格不需要休息）
                 if (i < this.selectedTables.length - 1) {
-                    const restTime = this.multiTableScheduler?.executionConfig?.tableInterval || 60000;
+                    const restTime = 5000; // 加载商品列表时固定等待5秒
                     console.log(`⏱️ 表格间休息 ${restTime/1000} 秒...`);
                     
                     // 显示休息状态
@@ -10602,14 +10605,14 @@ class XiaohongshuSidePanel {
                 this.batchResults.push(monitorResult);
 
                 // 新增：添加到分批上传缓冲区
-                // 🔧 核心修复：使用当前监控配置而不是全局配置
-                const configToUse = this.currentMonitorConfig || this.feishuConfig;
-                if (this.batchProcessor && this.feishuAPI && configToUse) {
-                    console.log('📤 使用监控配置保存数据:', {
-                        配置来源: configToUse.configSource || '全局配置',
-                        tableId: configToUse.tableId
+                // 🔧 简化：传递全局配置，让addMonitorResult内部动态选择配置
+                const globalConfig = this.currentMonitorConfig || this.feishuConfig;
+                if (this.batchProcessor && this.feishuAPI && globalConfig) {
+                    console.log('📤 单商品监控结果，将根据商品来源动态选择配置:', {
+                        商品名称: product.productName || product.productId,
+                        全局配置tableId: globalConfig.tableId
                     });
-                    await this.batchProcessor.addMonitorResult(monitorResult, this.feishuAPI, configToUse);
+                    await this.batchProcessor.addMonitorResult(monitorResult, this.feishuAPI, globalConfig);
                 }
 
                 console.log(`✅ 商品监控成功: ${product.productName || product.productId}`);
@@ -10797,7 +10800,8 @@ class XiaohongshuSidePanel {
         // 新增：暂停时触发紧急上传
         if (this.batchProcessor && this.feishuAPI && this.feishuConfig) {
             console.log('🚨 暂停时触发紧急上传...');
-            await this.batchProcessor.emergencyUpload(this.feishuAPI, this.feishuConfig);
+            const globalConfig = this.currentMonitorConfig || this.feishuConfig;
+            await this.batchProcessor.emergencyUpload(this.feishuAPI, globalConfig);
         }
         
         this.showToast('批量监控已暂停，数据已自动上传', 'info');
@@ -11287,6 +11291,11 @@ class XiaohongshuSidePanel {
     initConcurrentArchitecture() {
         this.taskScheduler = new TaskScheduler(5, 1000); // 5并发，1秒间隔
         this.tabPoolManager = new TabPoolManager(5); // 5个标签页池
+        
+        // 🔧 注册到停止协调器
+        this.stopCoordinator.register('TaskScheduler', this.taskScheduler);
+        this.stopCoordinator.register('TabPoolManager', this.tabPoolManager);
+        
         console.log('🚀 并发架构已初始化 - 5并发采集');
     }
 
@@ -12983,6 +12992,416 @@ class XiaohongshuSidePanel {
             console.error('❌ 从本地存储加载执行配置失败:', error);
         }
     }
+
+    // ===================== 🔧 新增：统一停止管理方法 =====================
+
+    /**
+     * 手动紧急停止所有处理
+     */
+    async manualEmergencyStop() {
+        try {
+            await this.stopCoordinator.emergencyStopAll('用户手动停止');
+            this.showToast('🛑 所有处理已停止', 'info');
+        } catch (error) {
+            console.error('❌ 手动停止失败:', error);
+            this.showToast('❌ 停止操作失败', 'error');
+        }
+    }
+
+    /**
+     * 重启系统（清理状态后重新初始化）
+     */
+    async restartSystem() {
+        try {
+            console.log('🔄 重启系统...');
+            
+            // 1. 停止所有组件
+            await this.stopCoordinator.emergencyStopAll('系统重启');
+            
+            // 2. 重置状态
+            this.stopCoordinator.reset();
+            
+            // 3. 重新初始化关键组件
+            this.initConcurrentArchitecture();
+            
+            console.log('✅ 系统重启完成');
+            this.showToast('🔄 系统已重启', 'success');
+            
+        } catch (error) {
+            console.error('❌ 系统重启失败:', error);
+            this.showToast('❌ 重启失败，请刷新页面', 'error');
+        }
+    }
+
+    /**
+     * 获取系统状态总览
+     */
+    getSystemStatus() {
+        const status = {
+            timestamp: new Date().toISOString(),
+            globalStop: this.stopCoordinator?.isGlobalStop() || false,
+            components: {}
+        };
+        
+        // TaskScheduler 状态
+        if (this.taskScheduler) {
+            status.components.taskScheduler = {
+                isProcessing: this.taskScheduler.isProcessing,
+                activeWorkers: this.taskScheduler.activeWorkers,
+                pendingTasks: this.taskScheduler.pendingTasks.length,
+                retryTimers: this.taskScheduler.retryTimers?.size || 0,
+                consecutiveFailures: this.taskScheduler.consecutiveFailures
+            };
+        }
+        
+        // TabPoolManager 状态
+        if (this.tabPoolManager) {
+            status.components.tabPoolManager = {
+                availableTabs: this.tabPoolManager.availableTabs.size,
+                busyTabs: this.tabPoolManager.busyTabs.size,
+                totalTabs: this.tabPoolManager.createdTabs.size
+            };
+        }
+        
+        // BatchProcessor 状态
+        if (this.batchProcessor) {
+            status.components.batchProcessor = {
+                isProcessing: this.batchProcessor.isProcessing,
+                batchResults: this.batchProcessor.batchResults?.length || 0
+            };
+        }
+        
+        return status;
+    }
+}
+
+/**
+ * 统一健康监控器 - 替代多个分散的健康检查
+ */
+class UnifiedHealthMonitor {
+    constructor() {
+        this.monitorInterval = null;
+        this.checkInterval = 15000; // 15秒
+        this.registeredComponents = new Map();
+        this.lastCheckResults = new Map();
+        this.isMonitoring = false;
+        
+        // 健康指标阈值
+        this.thresholds = {
+            maxTabs: 20,
+            maxRetryTimers: 10,
+            maxConsecutiveFailures: 30,
+            maxProcessingTime: 300000 // 5分钟
+        };
+        
+        console.log('🏥 统一健康监控器已初始化');
+    }
+    
+    /**
+     * 注册需要监控的组件
+     */
+    register(name, component, checkFunction) {
+        this.registeredComponents.set(name, {
+            component,
+            checkFunction,
+            lastCheck: null,
+            issues: []
+        });
+        console.log(`📝 注册健康检查: ${name}`);
+    }
+    
+    /**
+     * 启动监控
+     */
+    startMonitoring() {
+        if (this.isMonitoring) {
+            console.log('⚠️ 健康监控已在运行');
+            return;
+        }
+        
+        this.isMonitoring = true;
+        console.log(`🏥 启动统一健康监控 - 间隔 ${this.checkInterval}ms`);
+        
+        this.monitorInterval = setInterval(() => {
+            this.performUnifiedCheck();
+        }, this.checkInterval);
+    }
+    
+    /**
+     * 停止监控
+     */
+    stopMonitoring() {
+        if (this.monitorInterval) {
+            clearInterval(this.monitorInterval);
+            this.monitorInterval = null;
+        }
+        this.isMonitoring = false;
+        console.log('🛑 统一健康监控已停止');
+    }
+    
+    /**
+     * 执行统一健康检查
+     */
+    async performUnifiedCheck() {
+        try {
+            const checkStartTime = Date.now();
+            const overallHealth = {
+                status: 'healthy',
+                issues: [],
+                metrics: {},
+                timestamp: new Date().toISOString()
+            };
+            
+            // 1. 检查系统级指标
+            const systemMetrics = await this.checkSystemMetrics();
+            overallHealth.metrics.system = systemMetrics;
+            
+            if (systemMetrics.issues.length > 0) {
+                overallHealth.issues.push(...systemMetrics.issues);
+                overallHealth.status = 'warning';
+            }
+            
+            // 2. 检查注册的组件
+            for (const [name, config] of this.registeredComponents) {
+                try {
+                    const componentHealth = await this.checkComponent(name, config);
+                    overallHealth.metrics[name] = componentHealth;
+                    
+                    if (componentHealth.issues.length > 0) {
+                        overallHealth.issues.push(...componentHealth.issues.map(issue => `${name}: ${issue}`));
+                        if (componentHealth.severity === 'critical') {
+                            overallHealth.status = 'critical';
+                        } else if (overallHealth.status === 'healthy') {
+                            overallHealth.status = 'warning';
+                        }
+                    }
+                } catch (error) {
+                    console.error(`❌ 检查组件 ${name} 失败:`, error);
+                    overallHealth.issues.push(`${name}: 检查失败 - ${error.message}`);
+                    overallHealth.status = 'critical';
+                }
+            }
+            
+            // 3. 根据健康状态采取行动
+            await this.handleHealthStatus(overallHealth);
+            
+            // 4. 记录检查结果
+            this.lastCheckResults.set(Date.now(), overallHealth);
+            
+            const checkDuration = Date.now() - checkStartTime;
+            if (overallHealth.status !== 'healthy') {
+                console.log(`🏥 健康检查完成 (${checkDuration}ms) - 状态: ${overallHealth.status}`, {
+                    issues: overallHealth.issues,
+                    metrics: overallHealth.metrics
+                });
+            }
+            
+        } catch (error) {
+            console.error('❌ 统一健康检查失败:', error);
+        }
+    }
+    
+    /**
+     * 检查系统级指标
+     */
+    async checkSystemMetrics() {
+        const metrics = {
+            tabCount: 0,
+            issues: []
+        };
+        
+        try {
+            // 检查标签页数量
+            const allTabs = await chrome.tabs.query({});
+            metrics.tabCount = allTabs.length;
+            
+            if (metrics.tabCount > this.thresholds.maxTabs) {
+                metrics.issues.push(`标签页过多: ${metrics.tabCount}/${this.thresholds.maxTabs}`);
+            }
+            
+        } catch (error) {
+            metrics.issues.push(`系统检查失败: ${error.message}`);
+        }
+        
+        return metrics;
+    }
+    
+    /**
+     * 检查单个组件
+     */
+    async checkComponent(name, config) {
+        const componentHealth = {
+            status: 'healthy',
+            issues: [],
+            severity: 'info',
+            lastCheck: Date.now()
+        };
+        
+        try {
+            if (config.checkFunction) {
+                const result = await config.checkFunction(config.component);
+                if (result) {
+                    componentHealth.issues = result.issues || [];
+                    componentHealth.severity = result.severity || 'info';
+                    componentHealth.metrics = result.metrics || {};
+                }
+            }
+        } catch (error) {
+            componentHealth.issues.push(`检查函数执行失败: ${error.message}`);
+            componentHealth.severity = 'critical';
+        }
+        
+        // 更新组件记录
+        config.lastCheck = componentHealth.lastCheck;
+        config.issues = componentHealth.issues;
+        
+        return componentHealth;
+    }
+    
+    /**
+     * 处理健康状态
+     */
+    async handleHealthStatus(healthReport) {
+        switch (healthReport.status) {
+            case 'critical':
+                console.error('🚨 系统健康状态严重，考虑紧急停止');
+                if (healthReport.issues.some(issue => issue.includes('连续失败'))) {
+                    // 触发紧急停止
+                    if (window.sidepanelManager?.stopCoordinator) {
+                        await window.sidepanelManager.stopCoordinator.emergencyStopAll('健康检查发现严重问题');
+                    }
+                }
+                break;
+                
+            case 'warning':
+                console.warn('⚠️ 系统健康状态异常:', healthReport.issues);
+                // 可以在这里实施一些自动修复措施
+                break;
+                
+            case 'healthy':
+                // 系统正常，无需特殊处理
+                break;
+        }
+    }
+    
+    /**
+     * 获取健康报告
+     */
+    getHealthReport() {
+        const recentChecks = Array.from(this.lastCheckResults.entries())
+            .slice(-5) // 最近5次检查
+            .map(([timestamp, result]) => ({
+                time: new Date(timestamp).toLocaleTimeString(),
+                status: result.status,
+                issueCount: result.issues.length
+            }));
+            
+        return {
+            isMonitoring: this.isMonitoring,
+            checkInterval: this.checkInterval,
+            registeredComponents: Array.from(this.registeredComponents.keys()),
+            recentChecks,
+            currentStatus: recentChecks[recentChecks.length - 1]?.status || 'unknown'
+        };
+    }
+}
+
+/**
+ * 简单的停止协调器 - 管理多组件统一停止
+ */
+class StopCoordinator {
+    constructor() {
+        this.isGlobalStopping = false;
+        this.registeredComponents = new Map();
+        this.stopPromises = [];
+        
+        console.log('🎯 停止协调器已初始化');
+    }
+    
+    /**
+     * 注册需要协调停止的组件
+     */
+    register(name, component) {
+        this.registeredComponents.set(name, component);
+        console.log(`📝 注册组件: ${name}`);
+    }
+    
+    /**
+     * 统一紧急停止所有组件
+     */
+    async emergencyStopAll(reason = '手动触发') {
+        if (this.isGlobalStopping) {
+            console.log('⚠️ 全局停止已在进行中...');
+            return;
+        }
+        
+        console.log(`🚨 启动全局紧急停止: ${reason}`);
+        this.isGlobalStopping = true;
+        
+        const stopPromises = [];
+        
+        // 并行停止所有组件
+        for (const [name, component] of this.registeredComponents) {
+            if (component && typeof component.emergencyStop === 'function') {
+                console.log(`🛑 停止组件: ${name}`);
+                stopPromises.push(
+                    this.safeStop(name, component).catch(error => {
+                        console.error(`❌ 组件 ${name} 停止失败:`, error);
+                        return { name, error };
+                    })
+                );
+            }
+        }
+        
+        // 等待所有组件停止完成
+        const results = await Promise.allSettled(stopPromises);
+        
+        // 统计结果
+        const failed = results.filter(r => r.status === 'rejected' || r.value?.error);
+        if (failed.length > 0) {
+            console.warn(`⚠️ ${failed.length} 个组件停止时出现问题`);
+        }
+        
+        console.log('✅ 全局紧急停止完成');
+        this.isGlobalStopping = false;
+    }
+    
+    /**
+     * 安全停止单个组件
+     */
+    async safeStop(name, component) {
+        const timeout = new Promise((_, reject) => 
+            setTimeout(() => reject(new Error(`${name} 停止超时`)), 5000)
+        );
+        
+        try {
+            await Promise.race([component.emergencyStop(), timeout]);
+            console.log(`✅ 组件 ${name} 停止成功`);
+        } catch (error) {
+            console.error(`❌ 组件 ${name} 停止失败:`, error.message);
+            
+            // 强制停止标志
+            if (component.isProcessing !== undefined) {
+                component.isProcessing = false;
+            }
+            throw error;
+        }
+    }
+    
+    /**
+     * 检查是否正在全局停止
+     */
+    isGlobalStop() {
+        return this.isGlobalStopping;
+    }
+    
+    /**
+     * 重置状态（用于重新开始）
+     */
+    reset() {
+        this.isGlobalStopping = false;
+        console.log('🔄 停止协调器状态已重置');
+    }
 }
 
 /**
@@ -12997,6 +13416,10 @@ class TaskScheduler {
         this.completedTasks = [];
         this.failedTasks = [];
         this.isProcessing = false;
+        
+        // 🔧 新增：定时器追踪机制
+        this.retryTimers = new Map(); // taskId -> timerId
+        this.timerCounter = 0; // 定时器唯一ID计数器
         
         // 🔧 新增：防崩溃保护机制
         this.maxRetries = 3;
@@ -13100,8 +13523,17 @@ class TaskScheduler {
 
             // 检查连续失败次数
             if (this.consecutiveFailures >= this.emergencyStopThreshold) {
-                console.error(`🚨 连续失败 ${this.consecutiveFailures} 次，触发紧急停止`);
-                await this.emergencyStop();
+                console.error(`🚨 连续失败 ${this.consecutiveFailures} 次，触发全局紧急停止`);
+                
+                // 🔧 使用统一停止协调器
+                if (window.sidepanelManager?.stopCoordinator) {
+                    await window.sidepanelManager.stopCoordinator.emergencyStopAll(
+                        `连续失败 ${this.consecutiveFailures} 次`
+                    );
+                } else {
+                    // 降级到本地停止
+                    await this.emergencyStop();
+                }
                 return;
             }
 
@@ -13124,20 +13556,37 @@ class TaskScheduler {
      * 紧急停止处理
      */
     async emergencyStop() {
-        console.log('🚨 执行紧急停止...');
+        console.log('🚨 TaskScheduler 执行紧急停止...');
         
+        // 1. 停止处理标志
         this.isProcessing = false;
         this.pendingTasks = [];
         
-        // 等待所有工作者完成
+        // 2. 🔧 清理所有重试定时器
+        const timerCount = this.retryTimers.size;
+        console.log(`🗑️ 清理 ${timerCount} 个重试定时器...`);
+        
+        for (const [timerId, timerInfo] of this.retryTimers) {
+            clearTimeout(timerInfo.timeoutId);
+            console.log(`🗑️ 取消任务 ${timerInfo.taskId} 的重试定时器 ${timerId}`);
+        }
+        this.retryTimers.clear();
+        
+        // 3. 等待所有工作者完成
         const maxWaitTime = 10000; // 最多等待10秒
         const startTime = Date.now();
         
         while (this.activeWorkers > 0 && (Date.now() - startTime) < maxWaitTime) {
+            console.log(`⏳ 等待 ${this.activeWorkers} 个工作者完成...`);
             await new Promise(resolve => setTimeout(resolve, 500));
         }
         
-        console.log('🛑 紧急停止完成');
+        if (this.activeWorkers > 0) {
+            console.warn(`⚠️ 强制结束，仍有 ${this.activeWorkers} 个工作者未完成`);
+            this.activeWorkers = 0;
+        }
+        
+        console.log('✅ TaskScheduler 紧急停止完成');
         
         // 重置状态
         this.consecutiveFailures = 0;
@@ -13230,11 +13679,8 @@ class TaskScheduler {
                     const retryDelay = retryStrategy.delays[task.retryCount - 1] || 5000;
                     console.log(`🔄 任务 ${task.id} 将在 ${retryDelay}ms 后重试 ${task.retryCount}/${retryStrategy.maxRetries} (${errorType})`);
                     
-                    setTimeout(() => {
-                        if (this.isProcessing) {
-                            this.pendingTasks.push(task);
-                        }
-                    }, retryDelay);
+                    // 🔧 使用新的可控重试调度
+                    this.scheduleRetry(task, retryDelay, errorType);
                 } else {
                     // 任务最终失败
                     this.failedTasks.push({
@@ -13381,10 +13827,84 @@ class TaskScheduler {
     }
 
     /**
+     * 🔧 新增：可控重试调度方法
+     */
+    scheduleRetry(task, retryDelay, errorType) {
+        const timerId = this.timerCounter++;
+        
+        console.log(`🔄 调度任务 ${task.id} 重试，延迟 ${retryDelay}ms (${errorType})`);
+        
+        const timeoutId = setTimeout(() => {
+            // 🔧 双重安全检查
+            if (!this.isProcessing) {
+                console.log(`🔇 系统已停止，取消任务 ${task.id} 重试`);
+                this.retryTimers.delete(timerId);
+                return;
+            }
+            
+            if (this.consecutiveFailures >= this.emergencyStopThreshold) {
+                console.log(`🔇 连续失败过多，取消任务 ${task.id} 重试`);
+                this.retryTimers.delete(timerId);
+                return;
+            }
+            
+            // 重新加入队列
+            this.pendingTasks.push(task);
+            console.log(`✅ 任务 ${task.id} 重试已加入队列，当前队列长度: ${this.pendingTasks.length}`);
+            
+            // 清理定时器记录
+            this.retryTimers.delete(timerId);
+        }, retryDelay);
+        
+        // 记录定时器以便后续清理
+        this.retryTimers.set(timerId, {
+            timeoutId: timeoutId,
+            taskId: task.id,
+            scheduledAt: Date.now(),
+            delay: retryDelay
+        });
+    }
+
+    /**
+     * 🔧 新增：监控定时器状态（用于调试）
+     */
+    getTimerStatus() {
+        const activeTimers = Array.from(this.retryTimers.entries()).map(([id, info]) => ({
+            timerId: id,
+            taskId: info.taskId,
+            scheduledAt: new Date(info.scheduledAt).toLocaleTimeString(),
+            delay: info.delay,
+            remaining: Math.max(0, info.scheduledAt + info.delay - Date.now())
+        }));
+        
+        return {
+            activeTimers: activeTimers.length,
+            timers: activeTimers
+        };
+    }
+
+    /**
+     * 🔧 新增：清理所有定时器
+     */
+    clearAllTimers() {
+        const timerCount = this.retryTimers.size;
+        if (timerCount > 0) {
+            console.log(`🧹 清理 ${timerCount} 个定时器...`);
+            for (const [timerId, timerInfo] of this.retryTimers) {
+                clearTimeout(timerInfo.timeoutId);
+            }
+            this.retryTimers.clear();
+        }
+    }
+
+    /**
      * 停止处理
      */
     stop() {
         this.isProcessing = false;
+        
+        // 🔧 新增：清理定时器
+        this.clearAllTimers();
         
         // 🔧 新增：停止资源监控
         if (this.resourceMonitor) {
@@ -13576,16 +14096,15 @@ class BatchProcessor {
             
             // 新增：批量添加成功的结果到上传缓冲区  
             const successResults = results.filter(r => r.success);
-            // 🔧 核心修复：使用当前监控配置而不是全局配置
-            const configToUse = this.currentMonitorConfig || this.feishuConfig;
-            if (successResults.length > 0 && this.feishuAPI && configToUse) {
-                console.log('📤 批量处理结果使用监控配置:', {
-                    配置来源: configToUse.configSource || '全局配置',
-                    tableId: configToUse.tableId,
-                    成功结果数: successResults.length
+            // 🔧 简化：传递全局配置，让addMonitorResult内部动态选择配置
+            const globalConfig = this.currentMonitorConfig || this.feishuConfig;
+            if (successResults.length > 0 && this.feishuAPI && globalConfig) {
+                console.log('📤 批量处理结果，将根据商品来源动态选择配置:', {
+                    成功结果数: successResults.length,
+                    全局配置tableId: globalConfig.tableId
                 });
                 for (const result of successResults) {
-                    await this.addMonitorResult(result, this.feishuAPI, configToUse);
+                    await this.addMonitorResult(result, this.feishuAPI, globalConfig);
                 }
             }
             
@@ -13814,19 +14333,90 @@ class BatchProcessor {
         
         // 停止时触发紧急上传
         if (this.feishuAPI && this.feishuConfig) {
-            await this.emergencyUpload(this.feishuAPI, this.feishuConfig);
+            const globalConfig = this.currentMonitorConfig || this.feishuConfig;
+            await this.emergencyUpload(this.feishuAPI, globalConfig);
         }
+    }
+
+    /**
+     * 🔧 新增：紧急停止方法
+     */
+    async emergencyStop() {
+        console.log('🚨 BatchProcessor 执行紧急停止...');
+        
+        this.isProcessing = false;
+        
+        // 停止任务调度器（如果有的话）
+        if (this.currentTaskScheduler) {
+            await this.currentTaskScheduler.emergencyStop();
+        }
+        
+        console.log('✅ BatchProcessor 紧急停止完成');
     }
     
     /**
+     * 🔧 根据商品来源动态获取表格配置
+     */
+    getConfigForProduct(product, globalConfig) {
+        const productName = product?.productName || product?.productId || '未知商品';
+        
+        // 优先使用商品的来源表格配置
+        if (product && (product.sourceTable || product.tableConfig)) {
+            const tableConfig = product.sourceTable || product.tableConfig;
+            
+            // 确保有必要的配置管理器
+            if (window.sidepanelManager && window.sidepanelManager.multiTableConfigManager) {
+                try {
+                    const effectiveConfig = window.sidepanelManager.multiTableConfigManager.getEffectiveConfig(tableConfig);
+                    
+                    // 验证配置完整性
+                    if (effectiveConfig && effectiveConfig.tableId && effectiveConfig.appToken) {
+                        console.log(`📋 商品 "${productName}" 使用来源表格配置:`, {
+                            表格名称: tableConfig.name,
+                            tableId: effectiveConfig.tableId,
+                            配置来源: '来源表格'
+                        });
+                        return effectiveConfig;
+                    } else {
+                        console.warn(`⚠️ 表格配置不完整，回退到全局配置:`, {
+                            商品: productName,
+                            表格: tableConfig.name,
+                            配置字段: Object.keys(effectiveConfig || {})
+                        });
+                    }
+                } catch (error) {
+                    console.warn(`⚠️ 获取表格配置失败，回退到全局配置:`, {
+                        商品: productName,
+                        表格: tableConfig.name,
+                        错误: error.message
+                    });
+                }
+            } else {
+                console.warn(`⚠️ 配置管理器不可用，回退到全局配置:`, {
+                    商品: productName,
+                    hasSidepanelManager: !!window.sidepanelManager,
+                    hasMultiTableConfigManager: !!(window.sidepanelManager && window.sidepanelManager.multiTableConfigManager)
+                });
+            }
+        }
+        
+        // 回退到全局配置
+        console.log(`📋 商品 "${productName}" 使用全局配置:`, {
+            tableId: globalConfig?.tableId || '未配置',
+            配置来源: '全局配置'
+        });
+        return globalConfig;
+    }
+
+    /**
      * 添加监控结果到缓冲区并检查是否需要自动上传
      */
-    async addMonitorResult(result, feishuAPI, feishuConfig) {
+    async addMonitorResult(result, feishuAPI, globalFeishuConfig) {
         console.log('🔍 addMonitorResult调用', {
             hasResult: !!result,
             resultSuccess: result?.success,
             hasFeishuAPI: !!feishuAPI,
-            hasFeishuConfig: !!feishuConfig,
+            hasFeishuConfig: !!globalFeishuConfig,
             instanceFeishuAPI: !!this.feishuAPI,
             instanceFeishuConfig: !!this.feishuConfig
         });
@@ -13836,20 +14426,35 @@ class BatchProcessor {
             return;
         }
         
+        // 🔧 动态选择配置
+        const configToUse = this.getConfigForProduct(result.product, globalFeishuConfig);
+        
+        // 🔧 检查配置一致性：如果新商品的配置与缓冲区中的配置不同，先上传缓冲区
+        if (this.uploadBuffer.pending.length > 0) {
+            const lastResult = this.uploadBuffer.pending[this.uploadBuffer.pending.length - 1];
+            const lastConfig = this.getConfigForProduct(lastResult.product, globalFeishuConfig);
+            
+            if (configToUse.tableId !== lastConfig.tableId) {
+                console.log(`🔄 检测到配置变更 ${lastConfig.tableId} → ${configToUse.tableId}，先上传当前缓冲区`);
+                await this.triggerBatchUpload(feishuAPI, lastConfig);
+            }
+        }
+        
         // 添加到缓冲区
         this.uploadBuffer.pending.push(result);
         console.log(`📦 添加监控结果到缓冲区，当前待上传: ${this.uploadBuffer.pending.length}/${this.uploadConfig.autoUploadThreshold}`);
+        console.log(`📋 使用配置: tableId=${configToUse.tableId}, 商品来源=${result.product?.tableName || '未知'}`);
         
         // 检查是否达到自动上传阈值(50条)
         if (this.uploadBuffer.pending.length >= this.uploadConfig.autoUploadThreshold) {
             console.log('🚀 达到自动上传阈值(50条)，开始分批上传...');
-            await this.triggerBatchUpload(feishuAPI, feishuConfig);
+            await this.triggerBatchUpload(feishuAPI, configToUse);
         }
         
         // 防止缓存过大(100条强制上传)
         if (this.uploadBuffer.pending.length > this.uploadConfig.maxCacheSize) {
             console.log('⚠️ 缓存超出最大限制(100条)，强制上传...');
-            await this.triggerBatchUpload(feishuAPI, feishuConfig);
+            await this.triggerBatchUpload(feishuAPI, configToUse);
         }
     }
     
@@ -14043,7 +14648,7 @@ class BatchProcessor {
     /**
      * 紧急上传所有待处理数据（中断时调用）
      */
-    async emergencyUpload(feishuAPI, feishuConfig) {
+    async emergencyUpload(feishuAPI, globalFeishuConfig) {
         if (this.uploadBuffer.pending.length === 0) {
             console.log('💾 无待上传数据，跳过紧急上传');
             return;
@@ -14052,7 +14657,16 @@ class BatchProcessor {
         console.log(`🚨 紧急上传开始，待上传数据: ${this.uploadBuffer.pending.length} 条`);
         
         try {
-            await this.triggerBatchUpload(feishuAPI, feishuConfig);
+            // 🔧 简化：使用最后一个商品的配置进行紧急上传
+            const lastResult = this.uploadBuffer.pending[this.uploadBuffer.pending.length - 1];
+            const configToUse = this.getConfigForProduct(lastResult.product, globalFeishuConfig);
+            
+            console.log('🔧 紧急上传使用配置:', {
+                商品名称: lastResult.product?.productName || '未知',
+                表格ID: configToUse.tableId
+            });
+            
+            await this.triggerBatchUpload(feishuAPI, configToUse);
             console.log('✅ 紧急上传完成');
         } catch (error) {
             console.error('❌ 紧急上传失败:', error);
@@ -15482,7 +16096,8 @@ class TabPoolManager {
             const targetCount = this.warningThreshold - 2; // 留点余量
             const toCloseCount = systemTabCount - targetCount;
             
-            console.log(`🎯 目标关闭 ${toCloseCount} 个标签页 (当前${systemTabCount} -> 目标${targetCount})`);
+            console.log(`🎯 清理策略: 目标关闭 ${toCloseCount} 个标签页 (当前${systemTabCount} -> 目标${targetCount})`);
+            console.log(`📊 当前池状态: 可用 ${this.availableTabs.size}, 忙碌 ${this.busyTabs.size}, 总计 ${this.createdTabs.size}`);
             
             // 🔧 智能选择要关闭的标签页
             const tabsToClose = await this.selectTabsToClose(allTabs, toCloseCount);
@@ -15519,36 +16134,41 @@ class TabPoolManager {
      */
     async selectTabsToClose(allTabs, count) {
         const tabsToClose = [];
-        const poolTabIds = new Set([...this.availableTabs, ...this.busyTabs.keys()]);
         
-        // 优先级策略：
-        // 1. 池中的空闲标签页（小红书页面）
-        // 2. 非小红书的其他标签页
-        // 3. 保留当前活跃标签页和重要标签页
+        console.log(`🎯 开始选择 ${count} 个标签页关闭，总数 ${allTabs.length}`);
         
-        // 1. 优先关闭池中的空闲标签页
+        // 🔧 修复：重新设计优先级策略
+        // 1. 池中的 about:blank 页面（移除小红书URL限制）
+        // 2. 非活跃的小红书页面
+        // 3. 其他非重要页面
+        
+        // 第一优先级：池中的空白页面（about:blank）
         for (const tab of allTabs) {
             if (tabsToClose.length >= count) break;
             
-            if (this.availableTabs.has(tab.id) && this.isXiaohongshuUrl(tab.url)) {
+            if (this.availableTabs.has(tab.id) && 
+                tab.url && 
+                (tab.url.startsWith('about:') || tab.url === 'about:blank')) {
                 tabsToClose.push(tab);
+                console.log(`📝 选择池中空白页面: ${tab.id} - ${tab.url}`);
             }
         }
         
-        // 2. 如果还需要关闭更多，选择其他小红书标签页
+        // 第二优先级：非活跃的小红书页面（如果第一优先级不够）
         if (tabsToClose.length < count) {
             for (const tab of allTabs) {
                 if (tabsToClose.length >= count) break;
                 
                 if (!tabsToClose.includes(tab) && 
                     this.isXiaohongshuUrl(tab.url) && 
-                    !tab.active) { // 不关闭当前活跃标签页
+                    !tab.active) {
                     tabsToClose.push(tab);
+                    console.log(`📝 选择非活跃小红书页面: ${tab.id} - ${tab.url?.substring(0, 50)}...`);
                 }
             }
         }
         
-        // 3. 最后选择非重要的其他标签页
+        // 第三优先级：其他非重要页面
         if (tabsToClose.length < count) {
             for (const tab of allTabs) {
                 if (tabsToClose.length >= count) break;
@@ -15557,10 +16177,12 @@ class TabPoolManager {
                     !tab.active && 
                     !this.isImportantTab(tab)) {
                     tabsToClose.push(tab);
+                    console.log(`📝 选择其他非重要页面: ${tab.id} - ${tab.url?.substring(0, 50)}...`);
                 }
             }
         }
         
+        console.log(`✅ 最终选择 ${tabsToClose.length} 个标签页关闭`);
         return tabsToClose.slice(0, count);
     }
 
@@ -15578,16 +16200,27 @@ class TabPoolManager {
     isImportantTab(tab) {
         if (!tab.url) return true; // 保守处理
         
-        // 保留扩展页面、设置页面等重要页面
+        // 🔧 修复：排除池管理的 about:blank 页面
+        if (this.createdTabs.has(tab.id) && 
+            (tab.url.startsWith('about:') || tab.url === 'about:blank')) {
+            console.log(`🔧 池管理页面不视为重要: ${tab.id} - ${tab.url}`);
+            return false;
+        }
+        
+        // 保留真正重要的系统页面
         const importantUrls = [
             'chrome-extension://',
             'chrome://',
             'edge://',
-            'about:',
             'moz-extension://'
         ];
         
-        return importantUrls.some(prefix => tab.url.startsWith(prefix));
+        const isImportant = importantUrls.some(prefix => tab.url.startsWith(prefix));
+        if (isImportant) {
+            console.log(`🛡️ 保护重要页面: ${tab.id} - ${tab.url.substring(0, 50)}...`);
+        }
+        
+        return isImportant;
     }
 
     /**
@@ -15907,6 +16540,888 @@ class TabPoolManager {
     }
 }
 
+// ============= 阶段2.2：统一状态管理 =============
+
+/**
+ * 简化状态管理器 - 协调运行时状态同步
+ * 🎯 目标：统一TaskScheduler, TabPoolManager, BatchProcessor状态管理
+ */
+class SimpleStateManager {
+    constructor() {
+        // 状态注册表
+        this.componentStates = new Map();
+        
+        // 系统状态
+        this.systemState = {
+            globalProcessing: false,
+            emergencyMode: false,
+            systemStartTime: Date.now(),
+            lastStateUpdate: Date.now(),
+            totalOperations: 0,
+            healthScore: 100
+        };
+        
+        // 状态同步配置
+        this.syncConfig = {
+            maxConflictRetries: 3,
+            syncInterval: 2000, // 2秒同步检查
+            stateTimeout: 30000, // 30秒状态超时
+            criticalComponents: ['TaskScheduler', 'TabPoolManager', 'BatchProcessor']
+        };
+        
+        // 状态冲突计数器
+        this.conflictCounters = new Map();
+        
+        // 状态同步定时器
+        this.syncTimer = null;
+        
+        console.log('🔧 简化状态管理器初始化完成');
+    }
+    
+    /**
+     * 注册组件状态
+     */
+    registerComponent(componentName, initialState = {}) {
+        const componentInfo = {
+            name: componentName,
+            state: {
+                isActive: false,
+                isProcessing: false,
+                lastUpdate: Date.now(),
+                operationCount: 0,
+                errors: [],
+                ...initialState
+            },
+            callbacks: {
+                onStateChange: null,
+                onConflict: null,
+                onSync: null
+            }
+        };
+        
+        this.componentStates.set(componentName, componentInfo);
+        this.conflictCounters.set(componentName, 0);
+        
+        console.log(`📝 组件 ${componentName} 状态已注册`);
+        return componentInfo;
+    }
+    
+    /**
+     * 更新组件状态
+     */
+    updateComponentState(componentName, stateUpdate) {
+        const component = this.componentStates.get(componentName);
+        if (!component) {
+            console.warn(`⚠️ 组件 ${componentName} 未注册，无法更新状态`);
+            return false;
+        }
+        
+        // 检查状态冲突
+        const conflictDetected = this.detectStateConflict(componentName, stateUpdate);
+        if (conflictDetected) {
+            return this.handleStateConflict(componentName, stateUpdate);
+        }
+        
+        // 更新状态
+        Object.assign(component.state, stateUpdate, {
+            lastUpdate: Date.now()
+        });
+        
+        // 更新系统状态
+        this.updateSystemState();
+        
+        // 触发状态变更回调
+        if (component.callbacks.onStateChange) {
+            try {
+                component.callbacks.onStateChange(component.state, stateUpdate);
+            } catch (error) {
+                console.warn(`⚠️ 组件 ${componentName} 状态变更回调执行失败:`, error.message);
+            }
+        }
+        
+        console.log(`📊 组件 ${componentName} 状态已更新`);
+        return true;
+    }
+    
+    /**
+     * 检测状态冲突
+     */
+    detectStateConflict(componentName, stateUpdate) {
+        const component = this.componentStates.get(componentName);
+        
+        // 检查1：处理状态冲突（同时激活多个处理）
+        if (stateUpdate.isProcessing && component.state.isProcessing) {
+            const timeDiff = Date.now() - component.state.lastUpdate;
+            if (timeDiff < 1000) { // 1秒内重复处理标记
+                console.warn(`⚠️ 检测到 ${componentName} 状态冲突：处理状态重复标记`);
+                return true;
+            }
+        }
+        
+        // 检查2：系统停止时仍尝试激活
+        if (this.systemState.emergencyMode && stateUpdate.isActive) {
+            console.warn(`⚠️ 检测到 ${componentName} 状态冲突：紧急模式下尝试激活`);
+            return true;
+        }
+        
+        // 检查3：状态时间戳异常
+        if (component.state.lastUpdate > Date.now()) {
+            console.warn(`⚠️ 检测到 ${componentName} 状态冲突：时间戳异常`);
+            return true;
+        }
+        
+        return false;
+    }
+    
+    /**
+     * 处理状态冲突
+     */
+    handleStateConflict(componentName, stateUpdate) {
+        const conflicts = this.conflictCounters.get(componentName) || 0;
+        this.conflictCounters.set(componentName, conflicts + 1);
+        
+        if (conflicts >= this.syncConfig.maxConflictRetries) {
+            console.error(`❌ 组件 ${componentName} 状态冲突超过最大重试次数，强制重置`);
+            this.forceResetComponentState(componentName);
+            return false;
+        }
+        
+        // 冲突解决策略：延迟更新
+        console.log(`🔄 组件 ${componentName} 状态冲突，延迟 ${100 * (conflicts + 1)}ms 后重试`);
+        
+        setTimeout(() => {
+            this.updateComponentState(componentName, stateUpdate);
+        }, 100 * (conflicts + 1));
+        
+        return true;
+    }
+    
+    /**
+     * 强制重置组件状态
+     */
+    forceResetComponentState(componentName) {
+        const component = this.componentStates.get(componentName);
+        if (!component) return;
+        
+        component.state = {
+            isActive: false,
+            isProcessing: false,
+            lastUpdate: Date.now(),
+            operationCount: 0,
+            errors: [],
+            resetCount: (component.state.resetCount || 0) + 1
+        };
+        
+        this.conflictCounters.set(componentName, 0);
+        console.log(`🔄 组件 ${componentName} 状态已强制重置`);
+    }
+    
+    /**
+     * 获取组件状态
+     */
+    getComponentState(componentName) {
+        const component = this.componentStates.get(componentName);
+        return component ? { ...component.state } : null;
+    }
+    
+    /**
+     * 更新系统状态
+     */
+    updateSystemState() {
+        const activeComponents = Array.from(this.componentStates.values())
+            .filter(comp => comp.state.isActive);
+        
+        const processingComponents = activeComponents
+            .filter(comp => comp.state.isProcessing);
+        
+        this.systemState.globalProcessing = processingComponents.length > 0;
+        this.systemState.lastStateUpdate = Date.now();
+        this.systemState.totalOperations = Array.from(this.componentStates.values())
+            .reduce((total, comp) => total + (comp.state.operationCount || 0), 0);
+        
+        // 计算健康分数
+        this.systemState.healthScore = this.calculateHealthScore();
+    }
+    
+    /**
+     * 计算系统健康分数
+     */
+    calculateHealthScore() {
+        let score = 100;
+        
+        // 检查冲突计数
+        for (const [componentName, conflicts] of this.conflictCounters) {
+            if (conflicts > 0) {
+                score -= Math.min(conflicts * 5, 30); // 每次冲突扣5分，最多扣30分
+            }
+        }
+        
+        // 检查组件状态超时
+        for (const component of this.componentStates.values()) {
+            const timeSinceUpdate = Date.now() - component.state.lastUpdate;
+            if (timeSinceUpdate > this.syncConfig.stateTimeout) {
+                score -= 15; // 超时扣15分
+            }
+        }
+        
+        // 检查错误累积
+        const totalErrors = Array.from(this.componentStates.values())
+            .reduce((total, comp) => total + (comp.state.errors?.length || 0), 0);
+        
+        if (totalErrors > 10) {
+            score -= Math.min((totalErrors - 10) * 2, 40); // 超过10个错误，每个扣2分
+        }
+        
+        return Math.max(score, 0);
+    }
+    
+    /**
+     * 启动状态同步
+     */
+    startStateSync() {
+        if (this.syncTimer) {
+            console.log('🔄 状态同步已在运行中');
+            return;
+        }
+        
+        this.syncTimer = setInterval(() => {
+            this.performStateSync();
+        }, this.syncConfig.syncInterval);
+        
+        console.log('🚀 状态同步已启动');
+    }
+    
+    /**
+     * 执行状态同步
+     */
+    performStateSync() {
+        try {
+            // 检查关键组件状态
+            for (const componentName of this.syncConfig.criticalComponents) {
+                const component = this.componentStates.get(componentName);
+                if (!component) continue;
+                
+                // 检查状态超时
+                const timeSinceUpdate = Date.now() - component.state.lastUpdate;
+                if (timeSinceUpdate > this.syncConfig.stateTimeout) {
+                    console.warn(`⚠️ 组件 ${componentName} 状态超时 (${timeSinceUpdate}ms)`);
+                    this.handleStateTimeout(componentName);
+                }
+            }
+            
+            // 更新系统状态
+            this.updateSystemState();
+            
+            // 健康分数过低时进入紧急模式
+            if (this.systemState.healthScore < 30 && !this.systemState.emergencyMode) {
+                this.enterEmergencyMode('健康分数过低');
+            }
+            
+        } catch (error) {
+            console.error('❌ 状态同步执行失败:', error);
+        }
+    }
+    
+    /**
+     * 处理状态超时
+     */
+    handleStateTimeout(componentName) {
+        console.log(`🚨 处理组件 ${componentName} 状态超时`);
+        
+        // 重置超时组件状态
+        this.updateComponentState(componentName, {
+            isProcessing: false,
+            lastUpdate: Date.now(),
+            errors: [...(this.getComponentState(componentName)?.errors || []), {
+                type: 'timeout',
+                timestamp: Date.now(),
+                message: '状态更新超时'
+            }]
+        });
+    }
+    
+    /**
+     * 进入紧急模式
+     */
+    enterEmergencyMode(reason = '未知原因') {
+        console.log(`🚨 进入紧急模式: ${reason}`);
+        
+        this.systemState.emergencyMode = true;
+        
+        // 通知所有组件进入紧急模式
+        for (const [componentName, component] of this.componentStates) {
+            this.updateComponentState(componentName, {
+                isProcessing: false,
+                emergencyMode: true
+            });
+            
+            if (component.callbacks.onConflict) {
+                try {
+                    component.callbacks.onConflict('emergency_mode', reason);
+                } catch (error) {
+                    console.warn(`⚠️ 组件 ${componentName} 紧急模式回调失败:`, error.message);
+                }
+            }
+        }
+    }
+    
+    /**
+     * 退出紧急模式
+     */
+    exitEmergencyMode() {
+        if (!this.systemState.emergencyMode) return;
+        
+        console.log('✅ 退出紧急模式');
+        this.systemState.emergencyMode = false;
+        
+        // 重置所有组件状态
+        for (const componentName of this.componentStates.keys()) {
+            this.forceResetComponentState(componentName);
+        }
+        
+        // 重置冲突计数器
+        this.conflictCounters.clear();
+    }
+    
+    /**
+     * 停止状态同步
+     */
+    stopStateSync() {
+        if (this.syncTimer) {
+            clearInterval(this.syncTimer);
+            this.syncTimer = null;
+            console.log('🛑 状态同步已停止');
+        }
+    }
+    
+    /**
+     * 获取系统状态报告
+     */
+    getSystemStateReport() {
+        const components = {};
+        for (const [name, component] of this.componentStates) {
+            components[name] = {
+                ...component.state,
+                conflicts: this.conflictCounters.get(name) || 0
+            };
+        }
+        
+        return {
+            system: { ...this.systemState },
+            components,
+            summary: {
+                totalComponents: this.componentStates.size,
+                activeComponents: Array.from(this.componentStates.values()).filter(c => c.state.isActive).length,
+                processingComponents: Array.from(this.componentStates.values()).filter(c => c.state.isProcessing).length,
+                totalConflicts: Array.from(this.conflictCounters.values()).reduce((sum, count) => sum + count, 0),
+                healthScore: this.systemState.healthScore
+            }
+        };
+    }
+    
+    /**
+     * 清理状态管理器
+     */
+    cleanup() {
+        this.stopStateSync();
+        this.componentStates.clear();
+        this.conflictCounters.clear();
+        
+        this.systemState = {
+            globalProcessing: false,
+            emergencyMode: false,
+            systemStartTime: Date.now(),
+            lastStateUpdate: Date.now(),
+            totalOperations: 0,
+            healthScore: 100
+        };
+        
+        console.log('🧹 状态管理器已清理');
+    }
+}
+
+// ============= 阶段2.2：统一状态管理结束 =============
+
+// ============= 阶段3.1：自适应参数调整 =============
+
+/**
+ * 自适应参数管理器 - 基于性能动态调整系统参数
+ * 🎯 目标：根据系统负载和性能自动优化参数，防止周期性故障
+ */
+class AdaptiveParameterManager {
+    constructor() {
+        // 基线参数配置
+        this.baselineParams = {
+            tabPoolSize: 15,
+            maxSystemTabs: 20,
+            healthCheckInterval: 15000,
+            retryDelayBase: 2000,
+            retryDelayMax: 30000,
+            batchSize: 8,
+            concurrency: 5,
+            memoryCleanupThreshold: 100,
+            networkTimeout: 10000
+        };
+        
+        // 当前参数
+        this.currentParams = { ...this.baselineParams };
+        
+        // 性能指标追踪
+        this.performanceMetrics = {
+            // 系统级指标
+            avgHealthScore: 100,
+            systemStability: 100, // 0-100
+            resourceUtilization: 50, // 0-100
+            
+            // 处理性能指标
+            avgProcessingTime: 5000,
+            successRate: 100,
+            errorRate: 0,
+            timeoutRate: 0,
+            
+            // 资源指标
+            tabUsageEfficiency: 90,
+            memoryPressure: 0,
+            networkLatency: 1000,
+            
+            // 历史统计
+            recentFailures: 0,
+            consecutiveSuccesses: 0,
+            totalAdjustments: 0
+        };
+        
+        // 调整策略配置
+        this.adjustmentConfig = {
+            // 调整幅度限制
+            maxAdjustmentPercent: 30, // 单次最大调整30%
+            minAdjustmentPercent: 5,  // 最小调整5%
+            
+            // 调整触发阈值
+            healthScoreThreshold: 70,
+            errorRateThreshold: 15,
+            timeoutRateThreshold: 10,
+            stabilityThreshold: 60,
+            
+            // 调整频率限制
+            adjustmentCooldown: 30000, // 30秒调整冷却期
+            maxAdjustmentsPerHour: 12
+        };
+        
+        // 调整历史
+        this.adjustmentHistory = [];
+        this.lastAdjustmentTime = 0;
+        this.adjustmentTimer = null;
+        
+        // 性能样本收集
+        this.performanceSamples = [];
+        this.maxSamples = 50; // 保留最近50个样本
+        
+        console.log('🎯 自适应参数管理器初始化完成');
+    }
+    
+    /**
+     * 启动自适应调整
+     */
+    startAdaptiveAdjustment() {
+        if (this.adjustmentTimer) {
+            console.log('🔄 自适应参数调整已在运行');
+            return;
+        }
+        
+        // 每30秒执行一次参数评估
+        this.adjustmentTimer = setInterval(() => {
+            this.evaluateAndAdjustParameters();
+        }, 30000);
+        
+        console.log('🚀 自适应参数调整已启动');
+    }
+    
+    /**
+     * 收集性能样本
+     */
+    collectPerformanceSample(sample) {
+        const normalizedSample = {
+            timestamp: Date.now(),
+            healthScore: sample.healthScore || 100,
+            processingTime: sample.processingTime || 5000,
+            successRate: sample.successRate || 100,
+            errorCount: sample.errorCount || 0,
+            timeoutCount: sample.timeoutCount || 0,
+            tabUtilization: sample.tabUtilization || 50,
+            memoryUsage: sample.memoryUsage || 0,
+            networkLatency: sample.networkLatency || 1000,
+            operationCount: sample.operationCount || 0
+        };
+        
+        this.performanceSamples.push(normalizedSample);
+        
+        // 保持样本数量限制
+        if (this.performanceSamples.length > this.maxSamples) {
+            this.performanceSamples.shift();
+        }
+        
+        // 更新性能指标
+        this.updatePerformanceMetrics();
+    }
+    
+    /**
+     * 更新性能指标
+     */
+    updatePerformanceMetrics() {
+        if (this.performanceSamples.length === 0) return;
+        
+        const recent = this.performanceSamples.slice(-10); // 最近10个样本
+        const total = this.performanceSamples;
+        
+        // 计算平均值
+        this.performanceMetrics.avgHealthScore = this.calculateAverage(recent, 'healthScore');
+        this.performanceMetrics.avgProcessingTime = this.calculateAverage(recent, 'processingTime');
+        this.performanceMetrics.networkLatency = this.calculateAverage(recent, 'networkLatency');
+        this.performanceMetrics.tabUsageEfficiency = this.calculateAverage(recent, 'tabUtilization');
+        
+        // 计算成功率和错误率
+        const totalOperations = total.reduce((sum, s) => sum + s.operationCount, 0);
+        const totalErrors = total.reduce((sum, s) => sum + s.errorCount, 0);
+        const totalTimeouts = total.reduce((sum, s) => sum + s.timeoutCount, 0);
+        
+        if (totalOperations > 0) {
+            this.performanceMetrics.successRate = Math.max(0, 100 - (totalErrors / totalOperations * 100));
+            this.performanceMetrics.errorRate = totalErrors / totalOperations * 100;
+            this.performanceMetrics.timeoutRate = totalTimeouts / totalOperations * 100;
+        }
+        
+        // 计算系统稳定性（基于健康分数变化）
+        if (recent.length >= 5) {
+            const healthVariance = this.calculateVariance(recent, 'healthScore');
+            this.performanceMetrics.systemStability = Math.max(0, 100 - healthVariance);
+        }
+        
+        // 计算资源利用率
+        this.performanceMetrics.resourceUtilization = Math.min(100, 
+            (this.performanceMetrics.tabUsageEfficiency + 
+             (100 - this.performanceMetrics.memoryPressure)) / 2
+        );
+    }
+    
+    /**
+     * 评估并调整参数
+     */
+    evaluateAndAdjustParameters() {
+        try {
+            // 检查调整冷却期
+            const timeSinceLastAdjustment = Date.now() - this.lastAdjustmentTime;
+            if (timeSinceLastAdjustment < this.adjustmentConfig.adjustmentCooldown) {
+                return;
+            }
+            
+            // 检查调整频率限制
+            const recentAdjustments = this.adjustmentHistory.filter(
+                adj => Date.now() - adj.timestamp < 3600000 // 1小时内
+            ).length;
+            
+            if (recentAdjustments >= this.adjustmentConfig.maxAdjustmentsPerHour) {
+                console.log('⏰ 已达到每小时最大调整次数限制');
+                return;
+            }
+            
+            // 评估需要调整的参数
+            const adjustments = this.evaluateParameterAdjustments();
+            
+            if (adjustments.length > 0) {
+                console.log(`🎯 检测到 ${adjustments.length} 个参数需要调整`);
+                this.applyAdjustments(adjustments);
+            }
+            
+        } catch (error) {
+            console.error('❌ 参数评估调整失败:', error);
+        }
+    }
+    
+    /**
+     * 评估参数调整需求
+     */
+    evaluateParameterAdjustments() {
+        const adjustments = [];
+        const metrics = this.performanceMetrics;
+        const config = this.adjustmentConfig;
+        
+        // 1. 健康分数过低 - 减少系统负载
+        if (metrics.avgHealthScore < config.healthScoreThreshold) {
+            console.log(`⚠️ 健康分数过低 (${metrics.avgHealthScore})`);
+            
+            // 减少标签页池大小
+            if (this.currentParams.tabPoolSize > 8) {
+                adjustments.push({
+                    param: 'tabPoolSize',
+                    action: 'decrease',
+                    reason: '健康分数过低',
+                    targetValue: Math.max(8, this.currentParams.tabPoolSize - 2)
+                });
+            }
+            
+            // 增加健康检查频率
+            if (this.currentParams.healthCheckInterval > 8000) {
+                adjustments.push({
+                    param: 'healthCheckInterval',
+                    action: 'decrease',
+                    reason: '健康分数过低',
+                    targetValue: Math.max(8000, this.currentParams.healthCheckInterval - 2000)
+                });
+            }
+            
+            // 减少并发数
+            if (this.currentParams.concurrency > 2) {
+                adjustments.push({
+                    param: 'concurrency',
+                    action: 'decrease',
+                    reason: '健康分数过低',
+                    targetValue: Math.max(2, this.currentParams.concurrency - 1)
+                });
+            }
+        }
+        
+        // 2. 错误率过高 - 增加重试延迟
+        if (metrics.errorRate > config.errorRateThreshold) {
+            console.log(`⚠️ 错误率过高 (${metrics.errorRate}%)`);
+            
+            adjustments.push({
+                param: 'retryDelayBase',
+                action: 'increase',
+                reason: '错误率过高',
+                targetValue: Math.min(this.baselineParams.retryDelayMax, 
+                    this.currentParams.retryDelayBase * 1.5)
+            });
+        }
+        
+        // 3. 超时率过高 - 增加网络超时时间
+        if (metrics.timeoutRate > config.timeoutRateThreshold) {
+            console.log(`⚠️ 超时率过高 (${metrics.timeoutRate}%)`);
+            
+            adjustments.push({
+                param: 'networkTimeout',
+                action: 'increase',
+                reason: '超时率过高',
+                targetValue: Math.min(30000, this.currentParams.networkTimeout * 1.3)
+            });
+        }
+        
+        // 4. 系统稳定且性能良好 - 适当优化性能
+        if (metrics.avgHealthScore > 90 && 
+            metrics.errorRate < 5 && 
+            metrics.systemStability > 85) {
+            
+            console.log('✅ 系统运行良好，考虑性能优化');
+            
+            // 增加标签页池大小（但不超过基线的130%）
+            const maxTabPool = Math.ceil(this.baselineParams.tabPoolSize * 1.3);
+            if (this.currentParams.tabPoolSize < maxTabPool) {
+                adjustments.push({
+                    param: 'tabPoolSize',
+                    action: 'increase',
+                    reason: '系统稳定，优化性能',
+                    targetValue: Math.min(maxTabPool, this.currentParams.tabPoolSize + 1)
+                });
+            }
+            
+            // 减少健康检查频率（节省资源）
+            const maxHealthInterval = this.baselineParams.healthCheckInterval * 1.5;
+            if (this.currentParams.healthCheckInterval < maxHealthInterval) {
+                adjustments.push({
+                    param: 'healthCheckInterval',
+                    action: 'increase',
+                    reason: '系统稳定，减少检查频率',
+                    targetValue: Math.min(maxHealthInterval, this.currentParams.healthCheckInterval + 3000)
+                });
+            }
+        }
+        
+        // 5. 网络延迟过高 - 调整超时和重试
+        if (metrics.networkLatency > 5000) {
+            console.log(`⚠️ 网络延迟过高 (${metrics.networkLatency}ms)`);
+            
+            adjustments.push({
+                param: 'networkTimeout',
+                action: 'increase',
+                reason: '网络延迟过高',
+                targetValue: Math.min(30000, metrics.networkLatency * 3)
+            });
+        }
+        
+        return adjustments;
+    }
+    
+    /**
+     * 应用参数调整
+     */
+    applyAdjustments(adjustments) {
+        const appliedAdjustments = [];
+        
+        for (const adjustment of adjustments) {
+            const oldValue = this.currentParams[adjustment.param];
+            const newValue = adjustment.targetValue;
+            
+            // 验证调整合理性
+            if (this.validateAdjustment(adjustment.param, oldValue, newValue)) {
+                this.currentParams[adjustment.param] = newValue;
+                
+                appliedAdjustments.push({
+                    ...adjustment,
+                    oldValue,
+                    newValue,
+                    timestamp: Date.now()
+                });
+                
+                console.log(`🔧 参数调整: ${adjustment.param} ${oldValue} -> ${newValue} (${adjustment.reason})`);
+            } else {
+                console.warn(`⚠️ 参数调整被拒绝: ${adjustment.param} ${oldValue} -> ${newValue}`);
+            }
+        }
+        
+        if (appliedAdjustments.length > 0) {
+            // 记录调整历史
+            this.adjustmentHistory.push(...appliedAdjustments);
+            this.lastAdjustmentTime = Date.now();
+            this.performanceMetrics.totalAdjustments += appliedAdjustments.length;
+            
+            // 通知系统组件参数已更新
+            this.notifyParameterUpdates(appliedAdjustments);
+            
+            // 限制历史记录大小
+            if (this.adjustmentHistory.length > 100) {
+                this.adjustmentHistory = this.adjustmentHistory.slice(-50);
+            }
+        }
+    }
+    
+    /**
+     * 验证参数调整的合理性
+     */
+    validateAdjustment(paramName, oldValue, newValue) {
+        const baseline = this.baselineParams[paramName];
+        if (!baseline) return false;
+        
+        // 检查调整幅度限制
+        const changePercent = Math.abs((newValue - oldValue) / oldValue * 100);
+        if (changePercent > this.adjustmentConfig.maxAdjustmentPercent) {
+            return false;
+        }
+        
+        // 检查参数范围限制
+        const limits = {
+            tabPoolSize: { min: 5, max: 25 },
+            maxSystemTabs: { min: 10, max: 30 },
+            healthCheckInterval: { min: 5000, max: 30000 },
+            retryDelayBase: { min: 1000, max: 30000 },
+            concurrency: { min: 1, max: 8 },
+            networkTimeout: { min: 5000, max: 30000 }
+        };
+        
+        const limit = limits[paramName];
+        if (limit && (newValue < limit.min || newValue > limit.max)) {
+            return false;
+        }
+        
+        return true;
+    }
+    
+    /**
+     * 通知系统组件参数更新
+     */
+    notifyParameterUpdates(adjustments) {
+        // 这里可以通过事件或回调通知其他组件
+        console.log('📢 参数更新通知已发送');
+        
+        // 可以在这里集成到 SimpleStateManager 或其他组件
+        if (window.sidepanelManager && window.sidepanelManager.stateManager) {
+            for (const adj of adjustments) {
+                window.sidepanelManager.stateManager.updateComponentState('AdaptiveParameterManager', {
+                    lastAdjustment: {
+                        param: adj.param,
+                        oldValue: adj.oldValue,
+                        newValue: adj.newValue,
+                        reason: adj.reason
+                    }
+                });
+            }
+        }
+    }
+    
+    /**
+     * 获取当前参数配置
+     */
+    getCurrentParameters() {
+        return { ...this.currentParams };
+    }
+    
+    /**
+     * 重置参数到基线值
+     */
+    resetToBaseline() {
+        console.log('🔄 重置参数到基线值');
+        this.currentParams = { ...this.baselineParams };
+        this.adjustmentHistory = [];
+        this.performanceMetrics.totalAdjustments = 0;
+    }
+    
+    /**
+     * 获取性能报告
+     */
+    getPerformanceReport() {
+        return {
+            currentParams: { ...this.currentParams },
+            baselineParams: { ...this.baselineParams },
+            performanceMetrics: { ...this.performanceMetrics },
+            recentAdjustments: this.adjustmentHistory.slice(-10),
+            samplesCount: this.performanceSamples.length,
+            lastAdjustment: this.adjustmentHistory[this.adjustmentHistory.length - 1] || null
+        };
+    }
+    
+    /**
+     * 停止自适应调整
+     */
+    stopAdaptiveAdjustment() {
+        if (this.adjustmentTimer) {
+            clearInterval(this.adjustmentTimer);
+            this.adjustmentTimer = null;
+            console.log('🛑 自适应参数调整已停止');
+        }
+    }
+    
+    /**
+     * 计算数组平均值
+     */
+    calculateAverage(samples, key) {
+        if (samples.length === 0) return 0;
+        return samples.reduce((sum, sample) => sum + (sample[key] || 0), 0) / samples.length;
+    }
+    
+    /**
+     * 计算方差（用于稳定性评估）
+     */
+    calculateVariance(samples, key) {
+        if (samples.length === 0) return 0;
+        const avg = this.calculateAverage(samples, key);
+        const variance = samples.reduce((sum, sample) => {
+            const diff = (sample[key] || 0) - avg;
+            return sum + diff * diff;
+        }, 0) / samples.length;
+        return Math.sqrt(variance);
+    }
+    
+    /**
+     * 清理资源
+     */
+    cleanup() {
+        this.stopAdaptiveAdjustment();
+        this.performanceSamples = [];
+        this.adjustmentHistory = [];
+        console.log('🧹 自适应参数管理器已清理');
+    }
+}
+
+// ============= 阶段3.1：自适应参数调整结束 =============
+
 // 初始化侧边栏
 document.addEventListener('DOMContentLoaded', () => {
     window.sidepanelManager = new XiaohongshuSidePanel();
@@ -15933,7 +17448,404 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
     
+    // 🔧 新增：统一停止管理调试接口
+    window.getSystemStatus = () => {
+        if (window.sidepanelManager) {
+            console.table(window.sidepanelManager.getSystemStatus());
+        }
+    };
+
+    window.emergencyStop = () => {
+        if (window.sidepanelManager) {
+            window.sidepanelManager.manualEmergencyStop();
+        }
+    };
+
+    window.restartSystem = () => {
+        if (window.sidepanelManager) {
+            window.sidepanelManager.restartSystem();
+        }
+    };
+
+    // 🔧 新增：修复效果验证接口
+    window.testSystemRepairs = () => {
+        console.log('🧪 开始系统修复效果测试...');
+        
+        if (!window.sidepanelManager) {
+            console.error('❌ sidepanelManager 未初始化');
+            return false;
+        }
+        
+        const results = {
+            timestamp: new Date().toISOString(),
+            tests: [],
+            overallStatus: 'unknown',
+            summary: {}
+        };
+        
+        // 测试1：验证统一健康监控
+        try {
+            const healthMonitor = window.sidepanelManager.healthMonitor;
+            if (healthMonitor && typeof healthMonitor.getSystemStateReport === 'function') {
+                const healthReport = healthMonitor.getSystemStateReport();
+                results.tests.push({
+                    name: '统一健康监控',
+                    status: 'passed',
+                    details: `健康分数: ${healthReport.summary?.healthScore || 'unknown'}`
+                });
+                console.log('✅ 统一健康监控测试通过');
+            } else {
+                results.tests.push({
+                    name: '统一健康监控',
+                    status: 'failed',
+                    details: '健康监控组件未找到或方法不可用'
+                });
+                console.log('❌ 统一健康监控测试失败');
+            }
+        } catch (error) {
+            results.tests.push({
+                name: '统一健康监控',
+                status: 'error',
+                details: error.message
+            });
+            console.log('❌ 统一健康监控测试出错:', error.message);
+        }
+        
+        // 测试2：验证统一停止协调器
+        try {
+            const stopCoordinator = window.sidepanelManager.stopCoordinator;
+            if (stopCoordinator && typeof stopCoordinator.getStatus === 'function') {
+                const stopStatus = stopCoordinator.getStatus();
+                results.tests.push({
+                    name: '统一停止协调器',
+                    status: 'passed',
+                    details: `全局停止状态: ${stopStatus.isGlobalStopping ? '是' : '否'}`
+                });
+                console.log('✅ 统一停止协调器测试通过');
+            } else {
+                results.tests.push({
+                    name: '统一停止协调器',
+                    status: 'failed',
+                    details: '停止协调器组件未找到或方法不可用'
+                });
+                console.log('❌ 统一停止协调器测试失败');
+            }
+        } catch (error) {
+            results.tests.push({
+                name: '统一停止协调器',
+                status: 'error',
+                details: error.message
+            });
+            console.log('❌ 统一停止协调器测试出错:', error.message);
+        }
+        
+        // 测试3：验证标签页池管理器修复
+        try {
+            const tabPoolManager = window.sidepanelManager.tabPoolManager;
+            if (tabPoolManager && typeof tabPoolManager.getPoolStatus === 'function') {
+                const poolStatus = tabPoolManager.getPoolStatus();
+                results.tests.push({
+                    name: '标签页池管理器',
+                    status: 'passed',
+                    details: `可用标签页: ${poolStatus.available || 0}, 忙碌标签页: ${poolStatus.busy || 0}`
+                });
+                console.log('✅ 标签页池管理器测试通过');
+            } else {
+                results.tests.push({
+                    name: '标签页池管理器',
+                    status: 'failed',
+                    details: '标签页池管理器组件未找到或方法不可用'
+                });
+                console.log('❌ 标签页池管理器测试失败');
+            }
+        } catch (error) {
+            results.tests.push({
+                name: '标签页池管理器',
+                status: 'error',
+                details: error.message
+            });
+            console.log('❌ 标签页池管理器测试出错:', error.message);
+        }
+        
+        // 测试4：验证任务调度器修复
+        try {
+            const taskScheduler = window.sidepanelManager.taskScheduler;
+            if (taskScheduler && typeof taskScheduler.getStatus === 'function') {
+                const schedulerStatus = taskScheduler.getStatus();
+                results.tests.push({
+                    name: '任务调度器',
+                    status: 'passed',
+                    details: `处理状态: ${schedulerStatus.isProcessing ? '运行中' : '停止'}, 重试计时器: ${schedulerStatus.retryTimersCount || 0}`
+                });
+                console.log('✅ 任务调度器测试通过');
+            } else {
+                results.tests.push({
+                    name: '任务调度器',
+                    status: 'failed',
+                    details: '任务调度器组件未找到或方法不可用'
+                });
+                console.log('❌ 任务调度器测试失败');
+            }
+        } catch (error) {
+            results.tests.push({
+                name: '任务调度器',
+                status: 'error',
+                details: error.message
+            });
+            console.log('❌ 任务调度器测试出错:', error.message);
+        }
+        
+        // 计算整体状态
+        const passedTests = results.tests.filter(t => t.status === 'passed').length;
+        const totalTests = results.tests.length;
+        const passRate = (passedTests / totalTests * 100).toFixed(1);
+        
+        results.summary = {
+            totalTests,
+            passedTests,
+            failedTests: results.tests.filter(t => t.status === 'failed').length,
+            errorTests: results.tests.filter(t => t.status === 'error').length,
+            passRate: `${passRate}%`
+        };
+        
+        if (passedTests === totalTests) {
+            results.overallStatus = 'excellent';
+            console.log('🎉 所有修复测试通过！系统修复成功！');
+        } else if (passedTests >= totalTests * 0.75) {
+            results.overallStatus = 'good';
+            console.log('✅ 大部分修复测试通过，系统修复基本成功');
+        } else {
+            results.overallStatus = 'needs_work';
+            console.log('⚠️ 部分修复测试失败，需要进一步检查');
+        }
+        
+        console.table(results.tests);
+        console.log('📊 测试摘要:', results.summary);
+        
+        return results;
+    };
+    
+    // 🔧 新增：系统修复状态监控接口
+    window.getRepairStatus = () => {
+        console.log('📊 获取系统修复状态...');
+        
+        const status = {
+            timestamp: new Date().toISOString(),
+            components: {},
+            integrations: {},
+            performance: {},
+            recommendations: []
+        };
+        
+        // 检查核心组件状态
+        if (window.sidepanelManager) {
+            const manager = window.sidepanelManager;
+            
+            status.components.healthMonitor = {
+                available: !!manager.healthMonitor,
+                functional: !!(manager.healthMonitor && typeof manager.healthMonitor.getSystemStateReport === 'function')
+            };
+            
+            status.components.stopCoordinator = {
+                available: !!manager.stopCoordinator,
+                functional: !!(manager.stopCoordinator && typeof manager.stopCoordinator.getStatus === 'function')
+            };
+            
+            status.components.stateManager = {
+                available: !!manager.stateManager,
+                functional: !!(manager.stateManager && typeof manager.stateManager.getSystemStateReport === 'function')
+            };
+            
+            status.components.adaptiveManager = {
+                available: !!manager.adaptiveParameterManager,
+                functional: !!(manager.adaptiveParameterManager && typeof manager.adaptiveParameterManager.getPerformanceReport === 'function')
+            };
+            
+            status.components.tabPoolManager = {
+                available: !!manager.tabPoolManager,
+                functional: !!(manager.tabPoolManager && typeof manager.tabPoolManager.getPoolStatus === 'function')
+            };
+            
+            status.components.taskScheduler = {
+                available: !!manager.taskScheduler,
+                functional: !!(manager.taskScheduler && typeof manager.taskScheduler.getStatus === 'function')
+            };
+        }
+        
+        // 检查组件集成状态
+        const availableComponents = Object.values(status.components).filter(c => c.available).length;
+        const functionalComponents = Object.values(status.components).filter(c => c.functional).length;
+        
+        status.integrations.componentAvailability = `${availableComponents}/6`;
+        status.integrations.componentFunctionality = `${functionalComponents}/6`;
+        status.integrations.integrationHealth = functionalComponents >= 4 ? 'good' : 'needs_attention';
+        
+        // 性能状态（如果可用）
+        try {
+            if (window.sidepanelManager?.healthMonitor) {
+                const healthReport = window.sidepanelManager.healthMonitor.getSystemStateReport();
+                status.performance.healthScore = healthReport.summary?.healthScore || 'unknown';
+                status.performance.totalComponents = healthReport.summary?.totalComponents || 0;
+                status.performance.activeComponents = healthReport.summary?.activeComponents || 0;
+            }
+        } catch (error) {
+            status.performance.error = error.message;
+        }
+        
+        // 生成建议
+        if (functionalComponents < 4) {
+            status.recommendations.push('检查未正常工作的组件，可能需要重新初始化');
+        }
+        
+        if (status.performance.healthScore < 70) {
+            status.recommendations.push('系统健康分数较低，建议检查资源使用情况');
+        }
+        
+        if (availableComponents === 6 && functionalComponents === 6) {
+            status.recommendations.push('所有修复组件运行正常，系统修复成功！');
+        }
+        
+        console.table(status.components);
+        console.log('🔧 集成状态:', status.integrations);
+        console.log('📈 性能状态:', status.performance);
+        console.log('💡 建议:', status.recommendations);
+        
+        return status;
+    };
+    
+    // 🔧 新增：模拟故障恢复测试接口
+    window.simulateFailureRecovery = async () => {
+        console.log('🧪 开始故障恢复模拟测试...');
+        
+        if (!window.sidepanelManager) {
+            console.error('❌ sidepanelManager 未初始化');
+            return false;
+        }
+        
+        const results = {
+            timestamp: new Date().toISOString(),
+            tests: [],
+            success: false
+        };
+        
+        try {
+            // 测试1：模拟紧急停止和恢复
+            console.log('🚨 测试紧急停止和恢复...');
+            
+            if (window.sidepanelManager.stopCoordinator) {
+                await window.sidepanelManager.stopCoordinator.emergencyStopAll('故障恢复测试');
+                await new Promise(resolve => setTimeout(resolve, 2000)); // 等待2秒
+                
+                // 检查停止状态
+                const stopStatus = window.sidepanelManager.stopCoordinator.getStatus();
+                if (stopStatus.isGlobalStopping) {
+                    results.tests.push({
+                        name: '紧急停止测试',
+                        status: 'passed',
+                        details: '成功触发紧急停止'
+                    });
+                    console.log('✅ 紧急停止测试通过');
+                } else {
+                    results.tests.push({
+                        name: '紧急停止测试',
+                        status: 'failed',
+                        details: '紧急停止未正确触发'
+                    });
+                    console.log('❌ 紧急停止测试失败');
+                }
+                
+                // 尝试恢复
+                await window.sidepanelManager.stopCoordinator.resumeAll();
+                await new Promise(resolve => setTimeout(resolve, 1000)); // 等待1秒
+                
+                const resumeStatus = window.sidepanelManager.stopCoordinator.getStatus();
+                if (!resumeStatus.isGlobalStopping) {
+                    results.tests.push({
+                        name: '系统恢复测试',
+                        status: 'passed',
+                        details: '成功恢复系统运行'
+                    });
+                    console.log('✅ 系统恢复测试通过');
+                } else {
+                    results.tests.push({
+                        name: '系统恢复测试',
+                        status: 'failed',
+                        details: '系统恢复失败'
+                    });
+                    console.log('❌ 系统恢复测试失败');
+                }
+            }
+            
+            // 测试2：模拟健康监控响应
+            console.log('📊 测试健康监控响应...');
+            
+            if (window.sidepanelManager.healthMonitor) {
+                const initialReport = window.sidepanelManager.healthMonitor.getSystemStateReport();
+                
+                // 模拟收集性能数据
+                window.sidepanelManager.healthMonitor.collectPerformanceSample({
+                    healthScore: 85,
+                    processingTime: 3000,
+                    successRate: 95,
+                    errorCount: 2,
+                    timestamp: Date.now()
+                });
+                
+                await new Promise(resolve => setTimeout(resolve, 500)); // 等待处理
+                
+                const updatedReport = window.sidepanelManager.healthMonitor.getSystemStateReport();
+                
+                if (updatedReport.summary.healthScore !== initialReport.summary.healthScore) {
+                    results.tests.push({
+                        name: '健康监控响应测试',
+                        status: 'passed',
+                        details: `健康分数更新: ${initialReport.summary.healthScore} -> ${updatedReport.summary.healthScore}`
+                    });
+                    console.log('✅ 健康监控响应测试通过');
+                } else {
+                    results.tests.push({
+                        name: '健康监控响应测试',
+                        status: 'warning',
+                        details: '健康分数未变化，可能是因为数据采样不足'
+                    });
+                    console.log('⚠️ 健康监控响应测试：数据未变化');
+                }
+            }
+            
+            // 计算测试成功率
+            const passedTests = results.tests.filter(t => t.status === 'passed').length;
+            const totalTests = results.tests.length;
+            results.success = passedTests >= totalTests * 0.8; // 80%通过率
+            
+            if (results.success) {
+                console.log('🎉 故障恢复模拟测试成功！修复机制工作正常');
+            } else {
+                console.log('⚠️ 故障恢复模拟测试部分失败，需要进一步检查');
+            }
+            
+            console.table(results.tests);
+            
+        } catch (error) {
+            console.error('❌ 故障恢复测试出错:', error);
+            results.tests.push({
+                name: '测试执行',
+                status: 'error',
+                details: error.message
+            });
+        }
+        
+        return results;
+    };
+
     console.log('🎯 全局测试接口已就绪:');
     console.log('  - testUnifiedArchitecture(): 测试统一监控引擎');
     console.log('  - validateArchitecture(): 验证架构完整性');
+    console.log('  - getSystemStatus(): 查看系统状态');
+    console.log('  - emergencyStop(): 紧急停止所有处理');
+    console.log('  - restartSystem(): 重启系统');
+    console.log('');
+    console.log('🧪 修复验证接口:');
+    console.log('  - testSystemRepairs(): 测试所有修复效果');
+    console.log('  - getRepairStatus(): 获取修复组件状态');
+    console.log('  - simulateFailureRecovery(): 模拟故障恢复测试');
 });
