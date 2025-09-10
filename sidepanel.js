@@ -4243,8 +4243,9 @@ class MultiTableConfigManager {
      * 初始化配置管理器
      */
     async init() {
-        await this.loadConfigs();
+        // 先迁移传统配置，再加载完整配置，确保新配置优先级
         await this.migrateFromLegacyConfig();
+        await this.loadConfigs();
         this.logConfig('📊 多表格配置管理器已初始化');
     }
 
@@ -4253,9 +4254,12 @@ class MultiTableConfigManager {
      */
     async migrateFromLegacyConfig() {
         try {
-            // 检查是否已经有全局配置
-            if (this.globalConfig.appId && this.globalConfig.appSecret) {
-                this.logConfig('🔄 全局配置已存在，跳过迁移');
+            // 直接检查存储中是否已经有新的全局配置
+            const globalResult = await chrome.storage.local.get([this.globalStorageKey]);
+            const existingGlobalConfig = globalResult[this.globalStorageKey];
+            
+            if (existingGlobalConfig && existingGlobalConfig.appId && existingGlobalConfig.appSecret) {
+                this.logConfig('🔄 新全局配置已存在，跳过迁移');
                 return;
             }
 
@@ -4265,6 +4269,7 @@ class MultiTableConfigManager {
 
             if (legacyConfig && legacyConfig.appId && legacyConfig.appSecret) {
                 this.logConfig('🔄 发现传统飞书配置，开始迁移...');
+                this.logConfig(`📋 传统配置详情: AppID=${legacyConfig.appId.substring(0, 8)}..., AppToken=${legacyConfig.appToken ? legacyConfig.appToken.substring(0, 12) + '...' : '未设置'}`);
 
                 // 迁移到新的全局配置
                 const migrationResult = await this.setGlobalConfig({
@@ -4295,6 +4300,8 @@ class MultiTableConfigManager {
                 } else {
                     this.logConfig(`❌ 配置迁移失败: ${migrationResult.error}`);
                 }
+            } else {
+                this.logConfig('📋 未发现传统飞书配置，无需迁移');
             }
         } catch (error) {
             this.logConfig(`❌ 配置迁移过程出错: ${error.message}`, error);
@@ -4470,8 +4477,16 @@ class MultiTableConfigManager {
      * @param {string} configId 配置ID
      * @returns {Object|null} 表格配置
      */
-    getTable(configId) {
-        return this.configs.find(c => c.id === configId) || null;
+    getTable(identifier) {
+        // 首先尝试根据配置ID查找
+        let config = this.configs.find(c => c.id === identifier);
+        
+        // 如果没找到，再尝试根据tableId查找
+        if (!config) {
+            config = this.configs.find(c => c.tableId === identifier);
+        }
+        
+        return config || null;
     }
 
     /**
@@ -4495,6 +4510,9 @@ class MultiTableConfigManager {
                 }
             }
 
+            // 记录旧配置用于对比
+            const oldConfig = { ...this.globalConfig };
+            
             this.globalConfig = {
                 appId: globalConfig.appId.trim(),
                 appSecret: globalConfig.appSecret.trim(),
@@ -4504,7 +4522,13 @@ class MultiTableConfigManager {
 
             await this.saveGlobalConfig();
             
-            this.logConfig('✅ 已更新全局配置');
+            // 详细日志记录配置变更
+            this.logConfig(`🔄 配置变更记录:`);
+            this.logConfig(`   AppID: ${oldConfig.appId || '未设置'} → ${this.globalConfig.appId.substring(0, 8)}...`);
+            this.logConfig(`   AppToken: ${oldConfig.appToken ? oldConfig.appToken.substring(0, 12) + '...' : '未设置'} → ${this.globalConfig.appToken ? this.globalConfig.appToken.substring(0, 12) + '...' : '未设置'}`);
+            this.logConfig(`   保存时间: ${this.globalConfig.lastModified}`);
+            this.logConfig('✅ 新全局配置已保存并生效');
+            
             return { success: true, config: this.globalConfig };
 
         } catch (error) {
@@ -4706,13 +4730,25 @@ class MultiTableConfigManager {
                 this.configs = result[this.storageKey];
             }
 
-            // 加载全局配置
+            // 加载全局配置并进行验证
             const globalResult = await chrome.storage.local.get([this.globalStorageKey]);
+            const configSource = globalResult[this.globalStorageKey] ? '新全局配置' : '默认配置';
+            
             if (globalResult[this.globalStorageKey]) {
                 this.globalConfig = globalResult[this.globalStorageKey];
+                
+                // 验证配置完整性
+                const isValid = this.globalConfig.appId && this.globalConfig.appSecret;
+                this.logConfig(`🔍 全局配置验证: ${isValid ? '✅ 有效' : '❌ 无效'} (来源: ${configSource})`);
+                
+                if (isValid) {
+                    this.logConfig(`📋 配置详情: AppID=${this.globalConfig.appId.substring(0, 8)}..., AppToken=${this.globalConfig.appToken ? this.globalConfig.appToken.substring(0, 12) + '...' : '未设置'}`);
+                }
+            } else {
+                this.logConfig(`⚠️ 未找到新全局配置，使用默认配置`);
             }
 
-            this.logConfig(`📂 已加载配置: ${this.configs.length} 个表格`);
+            this.logConfig(`📂 已加载配置: ${this.configs.length} 个表格 (全局配置来源: ${configSource})`);
 
         } catch (error) {
             this.logConfig(`❌ 加载配置失败: ${error.message}`, error);
@@ -8762,8 +8798,28 @@ class XiaohongshuSidePanel {
      */
     async loadFeishuConfig() {
         try {
-            const result = await chrome.storage.sync.get(['feishuConfig']);
-            this.feishuConfig = result.feishuConfig || {};
+            // 优先从新的全局配置系统获取配置
+            const globalConfig = this.multiTableConfigManager.getGlobalConfig();
+            
+            // 从传统配置获取表格特定信息（如tableId, viewId）
+            const legacyResult = await chrome.storage.sync.get(['feishuConfig']);
+            const legacyConfig = legacyResult.feishuConfig || {};
+            
+            // 合并配置：全局配置优先，传统配置补充表格信息
+            this.feishuConfig = {
+                appId: globalConfig.appId || legacyConfig.appId || '',
+                appSecret: globalConfig.appSecret || legacyConfig.appSecret || '',
+                appToken: globalConfig.appToken || legacyConfig.appToken || '',
+                tableId: legacyConfig.tableId || '',  // 表格ID仍从传统配置获取
+                viewId: legacyConfig.viewId || ''     // 视图ID仍从传统配置获取
+            };
+            
+            console.log('🔄 飞书配置已更新:', {
+                配置来源: globalConfig.appId ? '新全局配置' : '传统配置',
+                AppID: this.feishuConfig.appId ? `${this.feishuConfig.appId.substring(0, 8)}...` : '未配置',
+                AppToken: this.feishuConfig.appToken ? `${this.feishuConfig.appToken.substring(0, 12)}...` : '未配置',
+                TableID: this.feishuConfig.tableId ? `${this.feishuConfig.tableId.substring(0, 12)}...` : '未配置'
+            });
             
             // 填充表单字段 - 使用正确的元素ID
             const appIdElement = document.getElementById('globalAppId');
@@ -9641,6 +9697,10 @@ class XiaohongshuSidePanel {
 
             if (result.success) {
                 this.showToast('✅ 全局配置已保存', 'success');
+                
+                // 重新加载飞书配置以同步到清理工具
+                await this.loadFeishuConfig();
+                
                 // 更新配置摘要显示
                 this.updateConfigSummary();
             } else {
@@ -10500,6 +10560,23 @@ class XiaohongshuSidePanel {
             }
         }
 
+        // 🔧 新增：表格ID验证，确保使用正确的监控表格
+        const expectedTableId = 'tblj1rlVBsGDk1WS'; // 监控商品的正确表格ID
+        const currentTableId = this.currentMonitorConfig?.tableId;
+        
+        if (currentTableId === expectedTableId) {
+            console.log('✅ 表格ID验证通过 - 使用正确的监控表格:', currentTableId);
+        } else {
+            console.warn('🚨 表格ID验证失败 - 可能使用了错误的表格配置:');
+            console.warn('  期望表格ID:', expectedTableId);
+            console.warn('  实际表格ID:', currentTableId);
+            console.warn('  配置来源:', this.currentMonitorConfig?.configSource);
+            console.warn('  建议检查多表格配置或全局配置设置');
+            
+            // 显示用户提示
+            this.showToast('⚠️ 检测到表格配置可能不正确，请检查监控结果', 'warning');
+        }
+
         // 创建批量监控任务
         const progressTask = this.progressManager.createTask('batch', {
             total: this.selectedProducts.length,
@@ -10574,9 +10651,10 @@ class XiaohongshuSidePanel {
         
         // 检查选中的商品是否包含表格信息
         const firstProduct = this.selectedProducts[0];
-        if (firstProduct && firstProduct.tableTableId) {
+        if (firstProduct && (firstProduct.tableId || firstProduct.sourceTable || firstProduct.tableConfig)) {
             // 商品来自特定表格，尝试获取该表格的配置
-            const tableConfig = this.multiTableConfigManager.getTable(firstProduct.tableId);
+            const tableId = firstProduct.tableId || firstProduct.sourceTable?.id || firstProduct.tableConfig?.id;
+            const tableConfig = this.multiTableConfigManager.getTable(tableId);
             if (tableConfig) {
                 const effectiveConfig = this.multiTableConfigManager.getEffectiveConfig(tableConfig);
                 
@@ -10894,12 +10972,27 @@ class XiaohongshuSidePanel {
                 }
             };
         } else if (hasMonitorResults) {
+            // 🔧 核心修复：使用监控时确定的配置，而不是全局配置
+            // 支持多表格场景下的动态配置选择
+            const monitorConfig = this.currentMonitorConfig || this.feishuConfig;
+            
+            console.log('🔧 批量监控数据上下文配置选择:', {
+                使用配置: this.currentMonitorConfig ? '监控专用配置' : '全局配置回退',
+                tableId: monitorConfig?.tableId || '未配置',
+                appToken: monitorConfig?.appToken ? `${monitorConfig.appToken.substring(0, 12)}...` : '未配置'
+            });
+            
             return { 
                 source: 'monitor', 
                 type: 'batch_monitor',
                 data: this.batchResults,
                 context: {
-                    feishuConfig: this.feishuConfig
+                    feishuConfig: monitorConfig,
+                    // 🔧 新增：传递监控时的原始配置信息，支持多表格动态选择
+                    currentMonitorConfig: this.currentMonitorConfig,
+                    multiTableConfigManager: this.multiTableConfigManager,
+                    // 🔧 新增：支持商品级别的配置选择
+                    enableDynamicConfig: true
                 }
             };
         } else {
@@ -11029,30 +11122,38 @@ class XiaohongshuSidePanel {
                 progressSection.style.display = 'block';
                 currentProduct.innerHTML = '📅 正在保存时间序列数据到飞书表格...';
                 
-                const { appId, appSecret, appToken, tableId, viewId } = dataContext.context.feishuConfig;
+                let totalUpdateResult;
                 
-                // 调用原有的保存逻辑
-                const updateResult = await this.feishuAPI.batchUpdateTimeSeriesData(
-                    appId, appSecret, appToken, tableId, successResults, null, viewId
-                );
+                // 🔧 核心修复：支持多表格动态配置保存
+                if (dataContext.context.enableDynamicConfig && dataContext.context.multiTableConfigManager) {
+                    console.log('🔄 启用多表格动态配置保存模式');
+                    totalUpdateResult = await this.handleMultiTableBatchSave(successResults, dataContext.context);
+                } else {
+                    console.log('🔄 使用传统单表格配置保存模式');
+                    const { appId, appSecret, appToken, tableId, viewId } = dataContext.context.feishuConfig;
+                    totalUpdateResult = await this.feishuAPI.batchUpdateTimeSeriesData(
+                        appId, appSecret, appToken, tableId, successResults, null, viewId
+                    );
+                }
                 
                 // 隐藏进度
                 progressSection.style.display = 'none';
                 
                 // 保存结果
                 this.timeSeriesUpdateResult = {
-                    success: updateResult.finalResult ? updateResult.finalResult.totalSuccess : 0,
-                    failed: updateResult.finalResult ? updateResult.finalResult.totalFailed : successCount,
-                    errors: updateResult.errors || [],
-                    details: updateResult,
-                    dateStr: updateResult.dateStr,
-                    successRate: updateResult.finalResult ? updateResult.finalResult.successRate : '0%',
-                    pipelineResult: pipelineResult // 新增：包含管道处理结果
+                    success: totalUpdateResult.finalResult ? totalUpdateResult.finalResult.totalSuccess : 0,
+                    failed: totalUpdateResult.finalResult ? totalUpdateResult.finalResult.totalFailed : successCount,
+                    errors: totalUpdateResult.errors || [],
+                    details: totalUpdateResult,
+                    dateStr: totalUpdateResult.dateStr,
+                    successRate: totalUpdateResult.finalResult ? totalUpdateResult.finalResult.successRate : '0%',
+                    pipelineResult: pipelineResult, // 新增：包含管道处理结果
+                    source: '最终保存'
                 };
                 
                 // 显示成功消息
-                if (updateResult.finalResult && updateResult.finalResult.totalSuccess > 0) {
-                    const { totalSuccess, totalFailed, successRate } = updateResult.finalResult;
+                if (totalUpdateResult.finalResult && totalUpdateResult.finalResult.totalSuccess > 0) {
+                    const { totalSuccess, totalFailed, successRate } = totalUpdateResult.finalResult;
                     this.showToast(`监控完成！成功: ${successCount}，保存: 成功 ${totalSuccess} 个，失败 ${totalFailed} 个 (${successRate})`, 'success');
                 } else {
                     this.showToast(`监控完成！成功: ${successCount}，但保存失败`, 'warning');
@@ -11070,7 +11171,8 @@ class XiaohongshuSidePanel {
                     details: null,
                     dateStr: new Date().toLocaleDateString(),
                     successRate: '0%',
-                    pipelineResult: pipelineResult
+                    pipelineResult: pipelineResult,
+                    source: '最终保存失败'
                 };
             }
         } else {
@@ -11088,6 +11190,183 @@ class XiaohongshuSidePanel {
         }
         
         console.log('✅ 批量监控结果处理完成');
+    }
+    
+    /**
+     * 🔧 核心功能：多表格批量保存处理
+     * 根据商品来源表格动态选择配置，确保每个商品保存到正确的表格
+     */
+    async handleMultiTableBatchSave(successResults, context) {
+        console.log('🔄 开始多表格动态配置保存处理');
+        
+        // 按商品来源表格分组结果
+        const resultsByTable = new Map();
+        const unassignedResults = [];
+        
+        for (const result of successResults) {
+            const product = result.product;
+            
+            // 检查商品是否有来源表格信息
+            if (product && (product.sourceTable || product.tableConfig || product.tableId)) {
+                let tableKey;
+                let tableConfig;
+                
+                if (product.sourceTable) {
+                    tableKey = product.sourceTable.id || product.sourceTable.tableId;
+                    tableConfig = product.sourceTable;
+                } else if (product.tableConfig) {
+                    tableKey = product.tableConfig.id || product.tableConfig.tableId;
+                    tableConfig = product.tableConfig;
+                } else if (product.tableId) {
+                    tableKey = product.tableId;
+                    // 尝试从配置管理器获取完整配置
+                    const fullTableConfig = context.multiTableConfigManager?.getTable(product.tableId);
+                    tableConfig = fullTableConfig || { 
+                        id: product.tableId, 
+                        tableId: product.tableId, 
+                        name: product.tableName || '未知表格' 
+                    };
+                }
+                
+                if (tableKey) {
+                    if (!resultsByTable.has(tableKey)) {
+                        resultsByTable.set(tableKey, {
+                            tableConfig: tableConfig,
+                            results: []
+                        });
+                    }
+                    resultsByTable.get(tableKey).results.push(result);
+                    
+                    console.log(`📋 商品 ${product.productName || product.productId} 分配到表格: ${tableConfig.name || tableKey}`);
+                } else {
+                    unassignedResults.push(result);
+                }
+            } else {
+                unassignedResults.push(result);
+            }
+        }
+        
+        console.log(`📊 结果分组完成: ${resultsByTable.size} 个表格, ${unassignedResults.length} 个未分配商品`);
+        
+        // 汇总保存结果
+        let totalSuccess = 0;
+        let totalFailed = 0;
+        const allErrors = [];
+        let combinedDateStr = new Date().toLocaleDateString();
+        
+        // 处理分配到具体表格的结果
+        for (const [tableKey, tableData] of resultsByTable) {
+            try {
+                console.log(`💾 保存表格 ${tableData.tableConfig.name || tableKey}: ${tableData.results.length} 个商品`);
+                
+                // 获取表格的有效配置
+                const effectiveConfig = context.multiTableConfigManager.getEffectiveConfig(tableData.tableConfig);
+                
+                if (!effectiveConfig.tableId || !effectiveConfig.appToken) {
+                    console.warn(`⚠️ 表格 ${tableData.tableConfig.name} 配置不完整，跳过保存`);
+                    totalFailed += tableData.results.length;
+                    allErrors.push(`表格 ${tableData.tableConfig.name} 配置不完整`);
+                    continue;
+                }
+                
+                console.log(`🔧 表格 ${tableData.tableConfig.name} 使用配置:`, {
+                    tableId: effectiveConfig.tableId,
+                    appToken: effectiveConfig.appToken ? `${effectiveConfig.appToken.substring(0, 12)}...` : '未配置'
+                });
+                
+                // 调用飞书API保存
+                const updateResult = await this.feishuAPI.batchUpdateTimeSeriesData(
+                    effectiveConfig.appId,
+                    effectiveConfig.appSecret,
+                    effectiveConfig.appToken,
+                    effectiveConfig.tableId,
+                    tableData.results,
+                    null,
+                    effectiveConfig.viewId
+                );
+                
+                if (updateResult.finalResult) {
+                    totalSuccess += updateResult.finalResult.totalSuccess;
+                    totalFailed += updateResult.finalResult.totalFailed;
+                    combinedDateStr = updateResult.dateStr;
+                } else {
+                    totalFailed += tableData.results.length;
+                }
+                
+                if (updateResult.errors && updateResult.errors.length > 0) {
+                    allErrors.push(...updateResult.errors.map(e => `[${tableData.tableConfig.name}] ${e}`));
+                }
+                
+                console.log(`✅ 表格 ${tableData.tableConfig.name} 保存完成: 成功 ${updateResult.finalResult?.totalSuccess || 0}, 失败 ${updateResult.finalResult?.totalFailed || 0}`);
+                
+            } catch (error) {
+                console.error(`❌ 保存表格 ${tableData.tableConfig.name} 失败:`, error);
+                totalFailed += tableData.results.length;
+                allErrors.push(`表格 ${tableData.tableConfig.name} 保存失败: ${error.message}`);
+            }
+        }
+        
+        // 处理未分配的结果（使用默认配置）
+        if (unassignedResults.length > 0) {
+            try {
+                console.log(`💾 使用默认配置保存 ${unassignedResults.length} 个未分配商品`);
+                
+                const defaultConfig = context.feishuConfig;
+                const updateResult = await this.feishuAPI.batchUpdateTimeSeriesData(
+                    defaultConfig.appId,
+                    defaultConfig.appSecret,
+                    defaultConfig.appToken,
+                    defaultConfig.tableId,
+                    unassignedResults,
+                    null,
+                    defaultConfig.viewId
+                );
+                
+                if (updateResult.finalResult) {
+                    totalSuccess += updateResult.finalResult.totalSuccess;
+                    totalFailed += updateResult.finalResult.totalFailed;
+                    combinedDateStr = updateResult.dateStr;
+                } else {
+                    totalFailed += unassignedResults.length;
+                }
+                
+                if (updateResult.errors && updateResult.errors.length > 0) {
+                    allErrors.push(...updateResult.errors.map(e => `[默认表格] ${e}`));
+                }
+                
+                console.log(`✅ 默认表格保存完成: 成功 ${updateResult.finalResult?.totalSuccess || 0}, 失败 ${updateResult.finalResult?.totalFailed || 0}`);
+                
+            } catch (error) {
+                console.error('❌ 使用默认配置保存失败:', error);
+                totalFailed += unassignedResults.length;
+                allErrors.push(`默认表格保存失败: ${error.message}`);
+            }
+        }
+        
+        // 生成汇总结果
+        const successRate = totalSuccess + totalFailed > 0 ? 
+            `${Math.round((totalSuccess / (totalSuccess + totalFailed)) * 100)}%` : '0%';
+        
+        console.log(`📊 多表格保存汇总: 总成功 ${totalSuccess}, 总失败 ${totalFailed}, 成功率 ${successRate}`);
+        
+        return {
+            finalResult: {
+                totalSuccess: totalSuccess,
+                totalFailed: totalFailed,
+                successRate: successRate
+            },
+            errors: allErrors,
+            dateStr: combinedDateStr,
+            multiTableSummary: {
+                tableCount: resultsByTable.size,
+                unassignedCount: unassignedResults.length,
+                tableDetails: Array.from(resultsByTable.entries()).map(([key, data]) => ({
+                    tableKey: key,
+                    tableName: data.tableConfig.name,
+                    resultCount: data.results.length
+                }))
+            }
+        };
     }
     
     /**
@@ -11817,15 +12096,18 @@ class XiaohongshuSidePanel {
     initializeCleanupTool() {
         console.log('🔧 初始化数据清理工具...');
         
-        // 检查飞书配置是否完整
-        const hasFeishuConfig = this.feishuConfig && 
+        // 检查基础飞书配置是否完整（不强制要求tableId，可以后续选择）
+        const hasBasicFeishuConfig = this.feishuConfig && 
             this.feishuConfig.appId && 
-            this.feishuConfig.appSecret && 
+            this.feishuConfig.appSecret;
+            
+        // 检查是否有完整配置（包括tableId）
+        const hasCompleteConfig = hasBasicFeishuConfig && 
             this.feishuConfig.appToken && 
             this.feishuConfig.tableId;
         
-        if (hasFeishuConfig) {
-            // 初始化清理工具
+        if (hasCompleteConfig) {
+            // 有完整配置，直接初始化清理工具
             this.duplicateCleanupTool = new FeishuDuplicateCleanup(
                 this.feishuAPI,
                 this.feishuConfig
@@ -11837,7 +12119,41 @@ class XiaohongshuSidePanel {
                 cleanupSection.style.display = 'block';
             }
             
-            console.log('✅ 数据清理工具初始化完成');
+            console.log('✅ 数据清理工具初始化完成（完整配置）');
+        } else if (hasBasicFeishuConfig) {
+            // 有基础配置但缺少表格信息，尝试从多表格配置获取
+            const tables = this.multiTableConfigManager.getTables();
+            if (tables.length > 0) {
+                // 使用第一个可用的表格配置
+                const firstTable = tables[0];
+                const enhancedConfig = {
+                    ...this.feishuConfig,
+                    appToken: firstTable.appToken || this.feishuConfig.appToken,
+                    tableId: firstTable.tableId,
+                    viewId: firstTable.viewId
+                };
+                
+                this.duplicateCleanupTool = new FeishuDuplicateCleanup(
+                    this.feishuAPI,
+                    enhancedConfig
+                );
+                
+                // 显示清理工具UI
+                const cleanupSection = document.getElementById('cleanupToolsSection');
+                if (cleanupSection) {
+                    cleanupSection.style.display = 'block';
+                }
+                
+                console.log(`✅ 数据清理工具初始化完成（使用表格: ${firstTable.name}）`);
+            } else {
+                // 隐藏清理工具UI
+                const cleanupSection = document.getElementById('cleanupToolsSection');
+                if (cleanupSection) {
+                    cleanupSection.style.display = 'none';
+                }
+                
+                console.log('⚠️ 有基础配置但无可用表格，数据清理工具不可用');
+            }
         } else {
             // 隐藏清理工具UI
             const cleanupSection = document.getElementById('cleanupToolsSection');
@@ -11845,7 +12161,7 @@ class XiaohongshuSidePanel {
                 cleanupSection.style.display = 'none';
             }
             
-            console.log('⚠️ 飞书配置不完整，清理工具未启用');
+            console.log('⚠️ 基础飞书配置不完整，数据清理工具不可用');
         }
     }
     
